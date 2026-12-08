@@ -1,0 +1,14 @@
+{
+  "name": "iran-reports-map",
+  "version": "0.1.0",
+  "description": "Maps launch, explosion and air-activity reports from the shin_persian Telegram channel, with a 24-hour timeline.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  }
+}
