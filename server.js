@@ -68,6 +68,14 @@ const server = createServer(async (req, res) => {
   return serveStatic(res, url.pathname === '/' ? '/index.html' : url.pathname);
 });
 
+server.on('error', (err) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  console.error(`Port ${PORT} is already in use, so this copy of the map can't start.`);
+  console.error('The map (maybe an older copy) is probably already running in another window.');
+  console.error('Close that window or press Ctrl+C in it, then run npm start again.');
+  process.exit(1);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`Iran reports map: http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   console.log(`Reading t.me/${CHANNEL} via ${MIRRORS.join(', ')} every ${REFRESH_SECONDS}s, keeping ${HOURS}h.`);
