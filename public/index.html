@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Iran Reports Map</title>
+  <meta name="description" content="Launch, explosion and air-activity reports from the shin_persian Telegram channel on a map, with a 24-hour timeline.">
+  <meta name="theme-color" content="#0e1b26">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <div id="map" class="map" role="region" aria-label="Map of reports"></div>
+
+    <header class="masthead">
+      <div class="masthead-top">
+        <h1>Iran reports map</h1>
+        <button type="button" class="panel-toggle" id="panelToggle" aria-controls="panel" aria-expanded="false">
+          Reports <span id="panelToggleCount">0</span>
+        </button>
+      </div>
+      <p class="status" id="status" aria-live="polite">Loading reports from Telegram…</p>
+      <div class="filters" id="filters" role="group" aria-label="Show report types"></div>
+    </header>
+
+    <div class="banner" id="banner" role="alert" hidden></div>
+
+    <aside class="panel" id="panel" aria-label="Reports in the selected time window">
+      <div class="panel-head">
+        <h2 id="panelTitle">Reports</h2>
+        <button type="button" class="panel-close" id="panelClose" aria-label="Close reports list">Close</button>
+      </div>
+      <ol class="feed" id="feed"></ol>
+      <details class="unmapped" id="unmapped" hidden>
+        <summary id="unmappedSummary"></summary>
+        <ol id="unmappedList"></ol>
+      </details>
+      <p class="note">
+        Unverified reports from <a id="sourceLink" href="https://telegram.dog/shin_persian" target="_blank" rel="noopener">shin_persian on Telegram</a>.
+        Places are matched by name, so positions are approximate, and arrows show the reported direction, not a tracked flight path.
+      </p>
+    </aside>
+
+    <section class="timeline" aria-label="Timeline">
+      <div class="tl-controls">
+        <button type="button" class="tl-play" id="play" aria-label="Play the last 24 hours">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-play" d="M4 2.5v11l9.5-5.5z"/><path class="i-pause" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>
+        </button>
+        <div class="tl-readout">
+          <output id="clock" class="tl-clock">--:--Z</output>
+          <span id="clockLocal" class="tl-local">--:-- Tehran</span>
+        </div>
+      </div>
+      <div class="tl-track" id="track">
+        <svg class="tl-strip" id="strip" aria-hidden="true"></svg>
+        <input type="range" id="scrub" class="tl-scrub" min="0" max="1440" step="1" value="1440" aria-label="Time">
+        <div class="tl-tip" id="tip" hidden></div>
+      </div>
+      <div class="tl-options">
+        <div class="tl-window" role="radiogroup" aria-label="How much time to show">
+          <button type="button" role="radio" data-hours="1">1h</button>
+          <button type="button" role="radio" data-hours="3">3h</button>
+          <button type="button" role="radio" data-hours="6">6h</button>
+          <button type="button" role="radio" data-hours="12">12h</button>
+          <button type="button" role="radio" data-hours="24">24h</button>
+        </div>
+        <button type="button" class="tl-live" id="live" aria-pressed="true">Live</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
