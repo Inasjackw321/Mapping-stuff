@@ -270,18 +270,6 @@ h2 { margin: 0; font: 600 16px/1.2 var(--font-ui); }
   text-shadow: 0 0 3px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo);
 }
 .arrow-label span { display: block; line-height: 16px; }
-.arrow-label b { font-weight: 700; color: #fff; }
-.route-count span {
-  display: block;
-  height: 18px;
-  border: 1.5px solid;
-  border-radius: 9px;
-  background: var(--ink);
-  color: var(--text);
-  font: 700 11.5px/15px var(--font-ui);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
 
 .leaflet-popup-content-wrapper, .leaflet-popup-tip {
   background: var(--ink-2);

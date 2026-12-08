@@ -71,18 +71,3 @@ test('routes come back ordered by their newest report, and use its geometry', ()
   assert.deepEqual(routes.map((r) => r.newest.id), [old.id, latest.id]);
   assert.equal(routes[1].target.bearing, 170);
 });
-
-test('launch sites the caller calls the same spot share one route', () => {
-  const HARA = { name: 'Hara Forest', lat: 25.73, lon: 57.86 };
-  const near = (a, b) => Math.hypot(a.lat - b.lat, a.lon - b.lon) < 0.2;
-  const events = [
-    launch('2026-12-07T20:00:00Z', JASK, GOO),
-    launch('2026-12-07T20:10:00Z', HARA, GOO),
-    launch('2026-12-07T20:20:00Z', QESHM, GOO),
-  ];
-  const routes = groupRoutes(events, { sameSpot: near });
-  assert.equal(routes.length, 2);
-  const jask = routes.find((r) => r.reports === 2);
-  assert.equal(jask.origin.name, 'Hara Forest');
-  assert.equal(groupRoutes(events).length, 3);
-});

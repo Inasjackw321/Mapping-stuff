@@ -1,18 +1,16 @@
-// Groups launch reports that share a route (same kind of launch, same place,
-// same target) so the map draws one arrow per route with a count, instead of
-// a pile of overlapping arrows. Runs in the browser and in Node tests.
+// Groups launch reports that share a route (same kind of launch, same launch
+// site, same target), so the map can say how many reports an arrow sits on
+// top of. Runs in the browser and in Node tests.
 
 const timeOf = (e) => e.t ?? Date.parse(e.time);
 
-// `sameSpot(a, b)` can say two differently named launch sites are close
-// enough to share an arrow (the map uses on-screen distance).
-export function groupRoutes(events, { sameSpot = () => false } = {}) {
+export function groupRoutes(events) {
   const groups = [];
   for (const e of events) {
     if (!e.origin || !e.target) continue;
     let g = groups.find(
       (r) => r.type === e.type && r.targetName === e.target.name &&
-        r.events.some((x) => x.origin.name === e.origin.name || sameSpot(x.origin, e.origin)),
+        r.events.some((x) => x.origin.name === e.origin.name),
     );
     if (!g) {
       g = { key: `${e.type}|${e.origin.name}|${e.target.name}`, type: e.type, targetName: e.target.name, events: [] };

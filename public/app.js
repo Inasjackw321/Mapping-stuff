@@ -180,40 +180,36 @@ setBase('dark');
 const overlay = L.layerGroup().addTo(map);
 const markersById = new Map();
 
-// Arrows to a sea or a compass direction have a fixed on-screen length, so
-// they read as "heading that way" at any zoom. Arrows to a named place run
-// all the way there (curved when long).
-function routePoints(r, fanDeg) {
+// Every arrow runs from the launch site to a real point on the map: the named
+// place, the strait, or a spot out at sea. It's part of the map, so it grows
+// and shrinks with zoom like everything else. Long place-to-place arrows curve.
+const MIN_VISIBLE = 26; // px: below this, an arrow would hide under its launch symbol
+
+function arrowPoints(e) {
   const z = map.getZoom();
-  const p0 = map.project([r.origin.lat, r.origin.lon], z);
-  const pt = map.project([r.target.lat, r.target.lon], z);
+  const p0 = map.project([e.origin.lat, e.origin.lon], z);
+  const pt = map.project([e.target.lat, e.target.lon], z);
   let v = pt.subtract(p0);
   let len = Math.hypot(v.x, v.y);
   if (len < 1) {
-    const b = ((r.target.bearing ?? 180) * Math.PI) / 180;
+    const b = ((e.target.bearing ?? 180) * Math.PI) / 180;
     v = L.point(Math.sin(b), -Math.cos(b));
     len = 1;
   }
   const ux = v.x / len;
   const uy = v.y / len;
-  if (r.target.kind === 'place') {
-    if (len < 260) return [p0, pt];
-    const mid = p0.add(pt).divideBy(2);
-    const ctrl = L.point(mid.x - uy * len * 0.18, mid.y + ux * len * 0.18);
-    const pts = [];
-    for (let i = 0; i <= 32; i++) {
-      const s = i / 32;
-      pts.push(L.point((1 - s) ** 2 * p0.x + 2 * (1 - s) * s * ctrl.x + s * s * pt.x, (1 - s) ** 2 * p0.y + 2 * (1 - s) * s * ctrl.y + s * s * pt.y));
-    }
-    return pts;
+  // Zoomed far out, a short arrow would vanish under the launch symbol; keep
+  // just enough of it showing to point the right way.
+  if (len < MIN_VISIBLE) return [p0, L.point(p0.x + ux * MIN_VISIBLE, p0.y + uy * MIN_VISIBLE)];
+  if (e.target.kind !== 'place' || len < 260) return [p0, pt];
+  const mid = p0.add(pt).divideBy(2);
+  const ctrl = L.point(mid.x - uy * len * 0.18, mid.y + ux * len * 0.18);
+  const pts = [];
+  for (let i = 0; i <= 32; i++) {
+    const s = i / 32;
+    pts.push(L.point((1 - s) ** 2 * p0.x + 2 * (1 - s) * s * ctrl.x + s * s * pt.x, (1 - s) ** 2 * p0.y + 2 * (1 - s) * s * ctrl.y + s * s * pt.y));
   }
-  const a = (fanDeg * Math.PI) / 180;
-  const rx = ux * Math.cos(a) - uy * Math.sin(a);
-  const ry = ux * Math.sin(a) + uy * Math.cos(a);
-  // Seas get a short minimum so the arrow doesn't run past the strait onto
-  // land; bare compass directions have no real end point, so they get more.
-  const length = Math.min(Math.max(len, r.target.kind === 'direction' ? 80 : 44), 150);
-  return [p0, L.point(p0.x + rx * length, p0.y + ry * length)];
+  return pts;
 }
 
 const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
@@ -244,89 +240,62 @@ function placeLabel(tip, ux, uy, w, labels) {
   );
 }
 
-function drawRoute(r, opacity, fanDeg, labels) {
+function drawArrow(e, opacity, labels, tip_) {
   const z = map.getZoom();
-  const pts = routePoints(r, fanDeg);
+  const pts = arrowPoints(e);
   // Start just outside the launch symbol.
   const d0 = pts[1].subtract(pts[0]);
   const l0 = Math.hypot(d0.x, d0.y) || 1;
-  pts[0] = pts[0].add(L.point((d0.x / l0) * 10, (d0.y / l0) * 10));
+  pts[0] = pts[0].add(L.point((d0.x / l0) * 9, (d0.y / l0) * 9));
   const tip = pts[pts.length - 1];
   const prev = pts[pts.length - 2];
   const dl = Math.hypot(tip.x - prev.x, tip.y - prev.y) || 1;
   const ux = (tip.x - prev.x) / dl;
   const uy = (tip.y - prev.y) / dl;
-  // More launches on a route, slightly heavier arrow.
-  const weight = 2.4 + Math.min(r.count - 1, 6) * 0.3;
-  const headLen = 11 + weight;
-  const headHalf = 5 + weight * 0.75;
+  const total = pts.reduce((sum, p, i) => (i ? sum + p.distanceTo(pts[i - 1]) : 0), 0);
+  // The head never takes up more than about half a short arrow.
+  const headLen = Math.min(13, Math.max(7, total * 0.5));
+  const headHalf = headLen * 0.55;
   const back = L.point(tip.x - ux * headLen, tip.y - uy * headLen);
   const head = [tip, L.point(back.x - uy * headHalf, back.y + ux * headHalf), L.point(back.x + uy * headHalf, back.y - ux * headHalf)];
   const shaft = [...pts.slice(0, -1), back];
   const ll = (arr) => arr.map((p) => map.unproject(p, z));
-  const color = COLORS[TYPES[r.type].group];
-  const dashed = r.type === 'uav' ? '7 5' : r.uncertain ? '2 6' : null;
+  const color = COLORS[TYPES[e.type].group];
+  const dashed = e.type === 'uav' ? '7 5' : e.target.uncertain || e.origin.inferred ? '2 6' : null;
 
   const group = L.featureGroup([
-    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: weight + 3.2, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
-    L.polyline(ll(shaft), { pane: 'tracks', color, weight, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
+    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: 5.6, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
+    L.polyline(ll(shaft), { pane: 'tracks', color, weight: 2.4, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
     L.polygon(ll(head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: color, fillOpacity: opacity, opacity: opacity * 0.85, interactive: false }),
     // Wide invisible line so the arrow is easy to hover and tap.
     L.polyline(ll(pts), { pane: 'tracks', color: '#000', weight: 18, opacity: 0, lineCap: 'round' }),
   ]);
-  group.bindTooltip(routeTip(r), { className: 'trk-tip', sticky: true });
-  group.on('click', () => openEvent(r.newest.id, false));
-  const out = { group, labels: [] };
+  group.bindTooltip(tip_, { className: 'trk-tip', sticky: true });
+  group.on('click', () => openEvent(e.id, false));
+  const out = { group, label: null };
 
-  // How many launches the arrow stands for: a badge on the shaft when
-  // there's room, otherwise next to the name at the head.
-  const count = r.count > 1 ? `×${r.count}` : '';
-  const shaftLen = shaft.reduce((sum, p, i) => (i ? sum + p.distanceTo(shaft[i - 1]) : 0), 0);
-  const badge = count && shaftLen >= 70;
-  out.labels = [];
-  const labelOpacity = Math.max(opacity, 0.75);
-  if (badge) {
-    const w = count.length * 7 + 12;
-    // Middle of the shaft first, then a bit either side if that spot's taken.
-    const pointAt = (f) => (shaft.length > 2 ? shaft[Math.round(f * (shaft.length - 1))] : shaft[0].add(shaft[1].subtract(shaft[0]).multiplyBy(f)));
-    const spots = [0.5, 0.35, 0.65].map(pointAt).map((c) => ({ x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y - 9, y1: c.y + 9 }));
-    const spot = spots.find((b) => !labels.boxes.some((o) => overlaps(b, o))) || spots[0];
-    labels.boxes.push(spot);
-    out.labels.push(L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
-      pane: 'arrowLabels', interactive: false, keyboard: false, opacity: labelOpacity,
-      icon: L.divIcon({ className: 'route-count', html: `<span style="border-color:${color}">${count}</span>`, iconSize: [w, 18], iconAnchor: [0, 0] }),
-    }));
-  }
-
-  // Name the sea or direction it's heading for, unless the same name is
-  // already labelled nearby (newest routes label first).
-  const seen = labels.names.get(r.target.name) || [];
-  const named = r.target.kind !== 'place' && !seen.some((p) => p.distanceTo(tip) < 120);
-  const headCount = count && !badge ? count : '';
-  if (!named && !headCount) return out;
-  const text = [named ? r.target.name : '', headCount].filter(Boolean).join(' ');
-  const spot = placeLabel(tip, ux, uy, text.length * 6.9 + 6, labels);
+  // Name the sea, strait or direction it's heading for, unless the same name
+  // is already labelled nearby (newest arrows label first). Named places
+  // already have a label on the map. Zoomed far out there's no room for them.
+  if (e.target.kind === 'place' || z < 6) return out;
+  const seen = labels.names.get(e.target.name) || [];
+  if (seen.some((p) => p.distanceTo(tip) < 120)) return out;
+  const spot = placeLabel(tip, ux, uy, e.target.name.length * 6.9 + 6, labels);
   if (!spot) return out;
-  if (named) labels.names.set(r.target.name, [...seen, tip]);
+  labels.names.set(e.target.name, [...seen, tip]);
   labels.boxes.push(spot);
-  const html = `<span style="text-align:${spot.align}">${named ? esc(r.target.name) : ''}${named && headCount ? ' ' : ''}${headCount ? `<b>${headCount}</b>` : ''}</span>`;
-  out.labels.push(L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
-    pane: 'arrowLabels', interactive: false, keyboard: false, opacity: labelOpacity,
-    icon: L.divIcon({ className: 'arrow-label', html, iconSize: [spot.x1 - spot.x0, spot.y1 - spot.y0], iconAnchor: [0, 0] }),
-  }));
+  out.label = L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
+    pane: 'arrowLabels',
+    interactive: false,
+    keyboard: false,
+    opacity: Math.max(opacity, 0.75),
+    icon: L.divIcon({ className: 'arrow-label', html: `<span style="text-align:${spot.align}">${esc(e.target.name)}</span>`, iconSize: [spot.x1 - spot.x0, spot.y1 - spot.y0], iconAnchor: [0, 0] }),
+  });
   return out;
 }
 
 function tipText(e) {
   return `${fmtZ(e.t)} ${titleOf(e)}, ${routeText(e)}`;
-}
-
-function routeTip(r) {
-  const e = r.newest;
-  if (r.reports === 1) return tipText(e);
-  const noun = r.type === 'uav' ? 'drone' : 'missile';
-  const amount = r.count === r.reports ? `${r.count} ${noun} launches` : `${r.count} ${noun}s in ${r.reports} reports`;
-  return `${amount}, ${routeText(e)}, ${fmtZ(r.events[0].t)} to ${fmtZ(e.t)}`;
 }
 
 function popupHtml(e) {
@@ -361,30 +330,29 @@ function renderMap() {
   const pulse = state.live || state.playing;
   const fade = (t) => 1 - 0.55 * Math.min(1, (state.cursor - t) / W);
 
-  // One arrow per route. Routes of different kinds on the same line (a
-  // missile and a drone launch, say) splay apart a little.
-  // Launch sites a few pixels apart on screen ("Jask" and "Hara Forest" when
-  // zoomed out) share one arrow; zoom in and they split.
-  const sameSpot = (a, b) => map.project([a.lat, a.lon], z).distanceTo(map.project([b.lat, b.lon], z)) < 18;
-  const routes = groupRoutes(vis, { sameSpot });
-  const sameLine = new Map();
-  for (const r of routes) {
-    const k = `${r.origin.name}|${r.target.name}`;
-    sameLine.set(k, [...(sameLine.get(k) || []), r]);
-  }
-  const fanOf = new Map();
-  for (const list of sameLine.values()) list.forEach((r, i) => fanOf.set(r.key, (i - (list.length - 1) / 2) * 8));
+  // One arrow per report. Reports on exactly the same line draw on top of
+  // each other (newest on top), and its tooltip says how many there are.
+  const onLine = new Map();
+  for (const r of groupRoutes(vis)) for (const e of r.events) onLine.set(e.id, r);
+  const tipFor = (e) => {
+    const r = onLine.get(e.id);
+    const others = r && r.newest === e ? r.reports - 1 : 0;
+    return others ? `${tipText(e)} (and ${others} earlier on this line)` : tipText(e);
+  };
 
-  // Newest routes pick label spots first; arrows are added oldest first so
+  // Newest arrows pick label spots first; arrows are added oldest first so
   // newer ones sit on top.
   const glyphs = vis.map((e) => {
     const p = map.project([placeOf(e).lat, placeOf(e).lon], z);
     return { x0: p.x - 10, x1: p.x + 10, y0: p.y - 10, y1: p.y + 10 };
   });
   const labels = { names: new Map(), boxes: [], glyphs };
-  const drawn = routes.slice().reverse().map((r) => drawRoute(r, fade(r.newest.t), fanOf.get(r.key) || 0, labels));
+  const drawn = vis
+    .filter((e) => e.origin && e.target)
+    .reverse()
+    .map((e) => drawArrow(e, fade(e.t), labels, tipFor(e)));
   drawn.reverse().forEach((d) => overlay.addLayer(d.group));
-  drawn.forEach((d) => d.labels.forEach((l) => overlay.addLayer(l)));
+  drawn.forEach((d) => d.label && overlay.addLayer(d.label));
 
   vis.forEach((e, i) => {
     const age = state.cursor - e.t;
@@ -431,7 +399,7 @@ function openEvent(id, fly) {
 }
 
 function fitToReports(force) {
-  const pts = visibleEvents().flatMap((e) => [placeOf(e), e.target && e.target.kind === 'place' ? e.target : null]).filter(Boolean);
+  const pts = visibleEvents().flatMap((e) => [placeOf(e), e.target]).filter(Boolean);
   const all = pts.length ? pts : state.events.map(placeOf);
   if (!all.length) return;
   const bounds = L.latLngBounds(all.map((p) => [p.lat, p.lon]));
