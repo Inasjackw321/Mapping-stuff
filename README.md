@@ -5,14 +5,17 @@ A live map of launch, explosion and air-activity reports posted to the
 24-hour timeline.
 
 - A report like "missile launch from Jask toward the sea" becomes an arrow from
-  Jask to a point out at sea. Launches toward the Persian Gulf, the Strait of
-  Hormuz or the Gulf of Oman get an arrow to that water, labelled with its
-  name. Every arrow ends at a real spot on the map, so it zooms with the map.
+  Jask to a point well out at sea (about 50 to 65 km offshore). Launches toward
+  the Persian Gulf, the Strait of Hormuz or the Gulf of Oman get an arrow to
+  that water, labelled with its name. Every arrow ends at a real spot on the
+  map, so it zooms with the map.
 - A report naming two places ("from Yemen toward Riyadh") draws the arrow all
   the way between them.
-- Every report gets its own arrow. Repeated launches along the same line draw
-  on top of each other, newest on top; hover an arrow to see how many there
-  were, and click it for the report.
+- Every report gets its own arrow. Repeated launches along the same line fan
+  out a few degrees apart, so ten launches from Jask show as ten arrows.
+- Click anything for its report. Where symbols or arrows overlap, a click
+  lists every report under it ("25 reports here"); pick one to open it, and
+  use **Back** to return to the list.
 - Explosions, smoke, air defence, jets, drones and ship activity show as
   symbols. Colour gives the kind of thing (launch, impact, air, other) and the
   shape gives the exact type.
@@ -68,7 +71,8 @@ All optional, set as environment variables:
 - `src/store.js` keeps the last 24 hours in memory, merges the same report
   posted twice, and keeps showing the last good data if Telegram can't be
   reached.
-- `public/routes.js` works out which launches share the same line.
+- `public/routes.js` works out which launches share the same line and how far
+  to fan each one out.
 - `server.js` serves the page from `public/` and the reports at `/api/events`.
 
 Run the tests with:

@@ -1,5 +1,5 @@
 /* global L */
-import { groupRoutes } from './routes.js';
+import { linesOf, fanAngles } from './routes.js';
 // Iran reports map: draws /api/events on a Leaflet map with a 24-hour scrubber.
 
 const HOUR = 3600000;
@@ -97,6 +97,7 @@ const state = {
   playing: false,
   filters: new Set(Object.keys(TYPES).filter((k) => k !== 'other')),
   openId: null,
+  choice: null, // the "N reports here" list a report was opened from
   fitted: false,
 };
 const windowMs = () => state.windowH * HOUR;
@@ -178,26 +179,33 @@ new MapButtons().addTo(map);
 setBase('dark');
 
 const overlay = L.layerGroup().addTo(map);
-const markersById = new Map();
+// What's drawn where, in pixels at the current zoom, for working out what a
+// click landed on.
+let hitShapes = [];
 
 // Every arrow runs from the launch site to a real point on the map: the named
 // place, the strait, or a spot out at sea. It's part of the map, so it grows
 // and shrinks with zoom like everything else. Long place-to-place arrows curve.
+// Launches on the same line are turned a few degrees each (`angle`) so they
+// fan out and every one of them shows.
 const MIN_VISIBLE = 26; // px: below this, an arrow would hide under its launch symbol
 
-function arrowPoints(e) {
+function arrowPoints(e, angle = 0) {
   const z = map.getZoom();
   const p0 = map.project([e.origin.lat, e.origin.lon], z);
-  const pt = map.project([e.target.lat, e.target.lon], z);
-  let v = pt.subtract(p0);
-  let len = Math.hypot(v.x, v.y);
-  if (len < 1) {
+  let v = map.project([e.target.lat, e.target.lon], z).subtract(p0);
+  if (Math.hypot(v.x, v.y) < 1) {
     const b = ((e.target.bearing ?? 180) * Math.PI) / 180;
     v = L.point(Math.sin(b), -Math.cos(b));
-    len = 1;
   }
+  if (angle) {
+    const a = (angle * Math.PI) / 180;
+    v = L.point(v.x * Math.cos(a) - v.y * Math.sin(a), v.x * Math.sin(a) + v.y * Math.cos(a));
+  }
+  const len = Math.hypot(v.x, v.y);
   const ux = v.x / len;
   const uy = v.y / len;
+  const pt = p0.add(v);
   // Zoomed far out, a short arrow would vanish under the launch symbol; keep
   // just enough of it showing to point the right way.
   if (len < MIN_VISIBLE) return [p0, L.point(p0.x + ux * MIN_VISIBLE, p0.y + uy * MIN_VISIBLE)];
@@ -240,9 +248,10 @@ function placeLabel(tip, ux, uy, w, labels) {
   );
 }
 
-function drawArrow(e, opacity, labels, tip_) {
+function drawArrow(e, opacity, labels, angle) {
   const z = map.getZoom();
-  const pts = arrowPoints(e);
+  const pts = arrowPoints(e, angle);
+  hitShapes.push({ e, pts: pts.slice() });
   // Start just outside the launch symbol.
   const d0 = pts[1].subtract(pts[0]);
   const l0 = Math.hypot(d0.x, d0.y) || 1;
@@ -254,8 +263,8 @@ function drawArrow(e, opacity, labels, tip_) {
   const uy = (tip.y - prev.y) / dl;
   const total = pts.reduce((sum, p, i) => (i ? sum + p.distanceTo(pts[i - 1]) : 0), 0);
   // The head never takes up more than about half a short arrow.
-  const headLen = Math.min(13, Math.max(7, total * 0.5));
-  const headHalf = headLen * 0.55;
+  const headLen = Math.min(12, Math.max(7, total * 0.5));
+  const headHalf = headLen * 0.5;
   const back = L.point(tip.x - ux * headLen, tip.y - uy * headLen);
   const head = [tip, L.point(back.x - uy * headHalf, back.y + ux * headHalf), L.point(back.x + uy * headHalf, back.y - ux * headHalf)];
   const shaft = [...pts.slice(0, -1), back];
@@ -264,14 +273,14 @@ function drawArrow(e, opacity, labels, tip_) {
   const dashed = e.type === 'uav' ? '7 5' : e.target.uncertain || e.origin.inferred ? '2 6' : null;
 
   const group = L.featureGroup([
-    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: 5.6, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
-    L.polyline(ll(shaft), { pane: 'tracks', color, weight: 2.4, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
+    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: 5, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
+    L.polyline(ll(shaft), { pane: 'tracks', color, weight: 2.2, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
     L.polygon(ll(head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: color, fillOpacity: opacity, opacity: opacity * 0.85, interactive: false }),
     // Wide invisible line so the arrow is easy to hover and tap.
-    L.polyline(ll(pts), { pane: 'tracks', color: '#000', weight: 18, opacity: 0, lineCap: 'round' }),
+    L.polyline(ll(pts), { pane: 'tracks', color: '#000', weight: 16, opacity: 0, lineCap: 'round' }),
   ]);
-  group.bindTooltip(tip_, { className: 'trk-tip', sticky: true });
-  group.on('click', () => openEvent(e.id, false));
+  group.bindTooltip(tipText(e), { className: 'trk-tip', sticky: true });
+  group.on('click', pick);
   const out = { group, label: null };
 
   // Name the sea, strait or direction it's heading for, unless the same name
@@ -318,27 +327,129 @@ function popupHtml(e) {
   </div>`;
 }
 
-let rebuilding = false;
+// ── Clicking: one popup, shared by every report ──────────────────────
+// A click picks up everything under it: symbols and arrows. One report opens
+// straight away; several give a list to choose from.
+const popup = L.popup({ maxWidth: 320, autoPanPaddingTopLeft: L.point(20, 170) });
+popup.on('remove', () => {
+  state.openId = null;
+  state.choice = null;
+  highlightFeed();
+});
+
+function distToLine(p, pts) {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const d = pts[i].subtract(a);
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / (d.x * d.x + d.y * d.y || 1)));
+    best = Math.min(best, p.distanceTo(L.point(a.x + t * d.x, a.y + t * d.y)));
+  }
+  return best;
+}
+
+function reportsAt(latlng) {
+  const p = map.project(latlng, map.getZoom());
+  const ids = new Set();
+  for (const h of hitShapes) {
+    if (h.p ? h.p.distanceTo(p) <= 12 : distToLine(p, h.pts) <= 8) ids.add(h.e.id);
+  }
+  return state.events.filter((e) => ids.has(e.id)).sort((a, b) => b.t - a.t);
+}
+
+function pick(ev) {
+  L.DomEvent.stop(ev);
+  const found = reportsAt(ev.latlng);
+  if (found.length === 1) openEvent(found[0].id, false);
+  else if (found.length > 1) showChoice(ev.latlng, found.map((e) => e.id));
+}
+
+// Buttons inside the popup swap its content, which takes the clicked button off
+// the page mid-click. Leaflet would then read the click as one on the map and
+// close the popup, so it must not get past the button.
+function onTap(button, fn) {
+  button.addEventListener('click', (ev) => {
+    L.DomEvent.stopPropagation(ev);
+    fn();
+  });
+}
+
+function showChoice(latlng, ids) {
+  const list = ids.map((id) => state.events.find((e) => e.id === id)).filter(Boolean);
+  state.choice = { latlng, ids };
+  state.openId = null;
+  highlightFeed();
+  const box = document.createElement('div');
+  box.className = 'pick';
+  const head = document.createElement('div');
+  head.className = 'pick-head';
+  head.textContent = `${list.length} reports here`;
+  const ol = document.createElement('ol');
+  ol.className = 'pick-list';
+  for (const e of list) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pick-item';
+    b.innerHTML = glyphSvg(e.type);
+    const title = document.createElement('span');
+    title.className = 'pick-title';
+    title.textContent = `${titleOf(e)}, ${routeText(e)}`;
+    const time = document.createElement('span');
+    time.className = 'pick-time';
+    time.textContent = `${fmtZ(e.t)}  ${fmtTehran(e.t)} Tehran`;
+    b.append(title, time);
+    onTap(b, () => openEvent(e.id, false, { fromChoice: true }));
+    li.append(b);
+    ol.append(li);
+  }
+  box.append(head, ol);
+  popup.setLatLng(latlng).setContent(box).openOn(map);
+}
+
+function reportContent(e) {
+  const box = document.createElement('div');
+  if (state.choice) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'pick-back';
+    back.textContent = `Back to the ${state.choice.ids.length} reports here`;
+    const { latlng, ids } = state.choice;
+    onTap(back, () => showChoice(latlng, ids));
+    box.append(back);
+  }
+  box.insertAdjacentHTML('beforeend', popupHtml(e));
+  return box;
+}
+
+function openEvent(id, fly, { fromChoice = false } = {}) {
+  const e = state.events.find((x) => x.id === id);
+  if (!e) return;
+  if (!fromChoice) state.choice = null;
+  state.openId = id;
+  highlightFeed();
+  const loc = placeOf(e);
+  const show = () => popup.setLatLng([loc.lat, loc.lon]).setContent(reportContent(e)).openOn(map);
+  if (fly) {
+    map.flyTo([loc.lat, loc.lon], Math.max(map.getZoom(), 8), { duration: 0.6 });
+    map.once('moveend', show);
+  } else {
+    show();
+  }
+}
+
 function renderMap() {
-  rebuilding = true; // removing a marker closes its popup; keep openId while we rebuild
   overlay.clearLayers();
-  rebuilding = false;
-  markersById.clear();
+  hitShapes = [];
   const vis = visibleEvents();
   const W = windowMs();
   const z = map.getZoom();
   const pulse = state.live || state.playing;
   const fade = (t) => 1 - 0.55 * Math.min(1, (state.cursor - t) / W);
 
-  // One arrow per report. Reports on exactly the same line draw on top of
-  // each other (newest on top), and its tooltip says how many there are.
-  const onLine = new Map();
-  for (const r of groupRoutes(vis)) for (const e of r.events) onLine.set(e.id, r);
-  const tipFor = (e) => {
-    const r = onLine.get(e.id);
-    const others = r && r.newest === e ? r.reports - 1 : 0;
-    return others ? `${tipText(e)} (and ${others} earlier on this line)` : tipText(e);
-  };
+  // One arrow per report. Launches on the same line fan out around it.
+  const angleOf = new Map();
+  for (const line of linesOf(vis)) fanAngles(line.length).forEach((a, i) => angleOf.set(line[i].id, a));
 
   // Newest arrows pick label spots first; arrows are added oldest first so
   // newer ones sit on top.
@@ -350,52 +461,32 @@ function renderMap() {
   const drawn = vis
     .filter((e) => e.origin && e.target)
     .reverse()
-    .map((e) => drawArrow(e, fade(e.t), labels, tipFor(e)));
+    .map((e) => drawArrow(e, fade(e.t), labels, angleOf.get(e.id) || 0));
   drawn.reverse().forEach((d) => overlay.addLayer(d.group));
   drawn.forEach((d) => d.label && overlay.addLayer(d.label));
 
   vis.forEach((e, i) => {
     const age = state.cursor - e.t;
-    const opacity = fade(e.t);
     const loc = placeOf(e);
     const fresh = pulse && age <= 10 * MIN;
+    hitShapes.push({ e, p: map.project([loc.lat, loc.lon], z) });
     const marker = L.marker([loc.lat, loc.lon], {
       icon: L.divIcon({ className: `glyph${fresh ? ' is-fresh' : ''}`, html: glyphSvg(e.type), iconSize: [18, 18], iconAnchor: [9, 9] }),
-      opacity,
+      opacity: fade(e.t),
       // Launch symbols sit on top, so an arrow never seems to start from something else.
       zIndexOffset: (TYPES[e.type].group === 'launch' ? 1000 : 0) + i,
       keyboard: false,
-      title: tipText(e),
     });
     if (fresh) marker.on('add', () => marker.getElement()?.style.setProperty('--pulse', COLORS[TYPES[e.type].group]));
-    marker.bindPopup(() => popupHtml(e), { maxWidth: 320 });
     marker.bindTooltip(tipText(e), { className: 'trk-tip', direction: 'top', offset: [0, -10] });
-    marker.on('popupopen', () => { state.openId = e.id; highlightFeed(); });
-    marker.on('popupclose', () => { if (!rebuilding && state.openId === e.id) state.openId = null; highlightFeed(); });
+    marker.on('click', pick);
     overlay.addLayer(marker);
-    markersById.set(e.id, marker);
   });
 
-  if (state.openId && markersById.has(state.openId)) {
-    // Reopen without panning, so a background refresh doesn't move the map.
-    const popup = markersById.get(state.openId).getPopup();
-    popup.options.autoPan = false;
-    markersById.get(state.openId).openPopup();
-    popup.options.autoPan = true;
-  }
-}
-
-function openEvent(id, fly) {
-  const e = state.events.find((x) => x.id === id);
-  if (!e) return;
-  state.openId = id;
-  const loc = placeOf(e);
-  if (fly) {
-    map.flyTo([loc.lat, loc.lon], Math.max(map.getZoom(), 8), { duration: 0.6 });
-    map.once('moveend', () => markersById.get(id)?.openPopup());
-  } else {
-    markersById.get(id)?.openPopup();
-  }
+  // A report that has left the time window takes its popup with it.
+  const shown = new Set(vis.map((e) => e.id));
+  if (state.openId && !shown.has(state.openId)) map.closePopup(popup);
+  else if (state.choice && !state.choice.ids.some((id) => shown.has(id))) map.closePopup(popup);
 }
 
 function fitToReports(force) {

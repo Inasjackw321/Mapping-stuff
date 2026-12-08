@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupRoutes } from '../public/routes.js';
+import { linesOf, fanAngles } from '../public/routes.js';
 
 const JASK = { name: 'Jask', lat: 25.64, lon: 57.77 };
 const QESHM = { name: 'Qeshm', lat: 26.95, lon: 56.27 };
@@ -17,57 +17,44 @@ const launch = (time, origin, target, extra = {}) => ({
   ...extra,
 });
 
-test('repeated launches along the same route become one route, oldest report first', () => {
+test('launches from the same site to the same target share a line, oldest first', () => {
   const a = launch('2026-12-07T20:01:00Z', JASK, GOO);
-  const b = launch('2026-12-07T20:22:00Z', JASK, GOO);
+  const b = launch('2026-12-07T20:22:00Z', JASK, GOO, { type: 'uav' });
   const c = launch('2026-12-07T19:40:00Z', JASK, GOO);
-  const routes = groupRoutes([a, b, c]);
-  assert.equal(routes.length, 1);
-  assert.deepEqual(routes[0].events.map((e) => e.id), [c.id, a.id, b.id]);
-  assert.equal(routes[0].newest, b);
-  assert.equal(routes[0].reports, 3);
+  const lines = linesOf([a, b, c]);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(lines[0].map((e) => e.id), [c.id, a.id, b.id]);
 });
 
-test('different targets, origins or launch types stay separate', () => {
-  const routes = groupRoutes([
+test('a different launch site or target is a different line', () => {
+  const lines = linesOf([
     launch('2026-12-07T20:00:00Z', JASK, GOO),
     launch('2026-12-07T20:01:00Z', JASK, SOH),
     launch('2026-12-07T20:02:00Z', QESHM, SOH),
-    launch('2026-12-07T20:03:00Z', JASK, GOO, { type: 'uav' }),
   ]);
-  assert.equal(routes.length, 4);
+  assert.equal(lines.length, 3);
 });
 
-test('reports without both ends are not routes', () => {
-  const routes = groupRoutes([
+test('reports without both a launch site and a target have no line', () => {
+  const lines = linesOf([
     { id: 'x', type: 'explosion', time: '2026-12-07T20:00:00Z', location: JASK },
     { id: 'y', type: 'missile', time: '2026-12-07T20:00:00Z', origin: JASK, location: JASK },
   ]);
-  assert.deepEqual(routes, []);
+  assert.deepEqual(lines, []);
 });
 
-test('the count adds up stated numbers and counts a report with none as one', () => {
-  const routes = groupRoutes([
-    launch('2026-12-07T20:00:00Z', JASK, GOO, { count: 2 }),
-    launch('2026-12-07T20:05:00Z', JASK, GOO),
-  ]);
-  assert.equal(routes[0].count, 3);
-  assert.equal(routes[0].reports, 2);
+test('a lone arrow is not turned at all', () => {
+  assert.deepEqual(fanAngles(1), [0]);
 });
 
-test('a route is only uncertain when every report on it is', () => {
-  const unsure = launch('2026-12-07T20:00:00Z', JASK, { ...GOO, uncertain: true });
-  const guessed = launch('2026-12-07T20:01:00Z', { ...JASK, inferred: true }, GOO);
-  const sure = launch('2026-12-07T20:02:00Z', JASK, GOO);
-  assert.equal(groupRoutes([unsure, guessed])[0].uncertain, true);
-  assert.equal(groupRoutes([unsure, guessed, sure])[0].uncertain, false);
+test('arrows on the same line fan out evenly around it, 6 degrees apart', () => {
+  assert.deepEqual(fanAngles(2), [-3, 3]);
+  assert.deepEqual(fanAngles(3), [-6, 0, 6]);
 });
 
-test('routes come back ordered by their newest report, and use its geometry', () => {
-  const old = launch('2026-12-07T18:00:00Z', QESHM, SOH);
-  const first = launch('2026-12-07T19:00:00Z', JASK, GOO);
-  const latest = launch('2026-12-07T21:00:00Z', JASK, { ...GOO, bearing: 170 });
-  const routes = groupRoutes([latest, old, first]);
-  assert.deepEqual(routes.map((r) => r.newest.id), [old.id, latest.id]);
-  assert.equal(routes[1].target.bearing, 170);
+test('a big fan is squeezed so it never spreads wider than 66 degrees', () => {
+  const a = fanAngles(23);
+  assert.equal(a.length, 23);
+  assert.equal(a[0], -33);
+  assert.equal(a[22], 33);
 });

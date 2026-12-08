@@ -244,31 +244,31 @@ export const WATERS = [
 ];
 
 // Offshore points used to work out which sea "toward the sea" means for a
-// given launch site: the nearest point wins, and the arrow ends there. Each is
-// in open water, 30+ km from land (15+ in the narrow Strait), checked against
-// the Natural Earth coastline.
+// given launch site: the nearest point wins, and the arrow ends there. They
+// sit well out to sea (about 65 km from Iran in the Gulf of Oman, 50 km in the
+// Persian Gulf, 12+ km from any land), checked against the Natural Earth
+// coastline by test/gazetteer.test.js. The Strait points stay in the strait.
 export const SEA_POINTS = [
-  { lat: 25.35, lon: 57.78, water: 'Gulf of Oman' }, // 31 km out
-  { lat: 25.30, lon: 58.40, water: 'Gulf of Oman' }, // 32 km out
-  { lat: 25.15, lon: 59.26, water: 'Gulf of Oman' }, // 30 km out
-  { lat: 25.06, lon: 60.08, water: 'Gulf of Oman' }, // 30 km out
-  { lat: 24.97, lon: 60.78, water: 'Gulf of Oman' }, // 30 km out
-  { lat: 24.81, lon: 61.54, water: 'Gulf of Oman' }, // 30 km out
-  { lat: 25.79, lon: 56.99, water: 'Gulf of Oman' }, // 31 km out
-  { lat: 26.75, lon: 56.82, water: 'Strait of Hormuz' }, // 22 km out
-  { lat: 26.38, lon: 56.88, water: 'Strait of Hormuz' }, // 20 km out
-  { lat: 26.60, lon: 56.45, water: 'Strait of Hormuz' }, // 25 km out
-  { lat: 26.92, lon: 56.56, water: 'Strait of Hormuz' }, // 16 km out
-  { lat: 26.38, lon: 55.70, water: 'Persian Gulf' }, // 30 km out
-  { lat: 26.33, lon: 55.09, water: 'Persian Gulf' }, // 31 km out
-  { lat: 26.23, lon: 54.86, water: 'Persian Gulf' }, // 30 km out
-  { lat: 26.38, lon: 53.64, water: 'Persian Gulf' }, // 31 km out
-  { lat: 26.98, lon: 52.70, water: 'Persian Gulf' }, // 30 km out
-  { lat: 27.56, lon: 51.82, water: 'Persian Gulf' }, // 30 km out
-  { lat: 28.60, lon: 50.65, water: 'Persian Gulf' }, // 34 km out
-  { lat: 29.40, lon: 49.90, water: 'Persian Gulf' }, // 40 km out
-  { lat: 29.79, lon: 49.36, water: 'Persian Gulf' }, // 30 km out
-  { lat: 29.75, lon: 48.85, water: 'Persian Gulf' }, // 31 km out
+  { lat: 25.04, lon: 57.74, water: 'Gulf of Oman' }, // 65 km from Iran, 65 km from any land
+  { lat: 24.99, lon: 58.42, water: 'Gulf of Oman' }, // 65 km from Iran, 65 km from any land
+  { lat: 24.81, lon: 59.25, water: 'Gulf of Oman' }, // 65 km from Iran, 65 km from any land
+  { lat: 24.75, lon: 60.01, water: 'Gulf of Oman' }, // 65 km from Iran, 65 km from any land
+  { lat: 24.66, lon: 60.71, water: 'Gulf of Oman' }, // 65 km from Iran, 65 km from any land
+  { lat: 24.50, lon: 61.62, water: 'Gulf of Oman' }, // 65 km from Iran, 58 km from any land
+  { lat: 25.63, lon: 56.68, water: 'Gulf of Oman' }, // 65 km from Iran, 33 km from any land
+  { lat: 26.75, lon: 56.82, water: 'Strait of Hormuz' },
+  { lat: 26.38, lon: 56.88, water: 'Strait of Hormuz' },
+  { lat: 26.60, lon: 56.45, water: 'Strait of Hormuz' },
+  { lat: 26.92, lon: 56.56, water: 'Strait of Hormuz' },
+  { lat: 26.16, lon: 55.69, water: 'Persian Gulf' }, // 52 km from Iran, 40 km from any land
+  { lat: 26.10, lon: 55.51, water: 'Persian Gulf' }, // 52 km from Iran, 52 km from any land
+  { lat: 26.22, lon: 53.51, water: 'Persian Gulf' }, // 50 km from Iran, 50 km from any land
+  { lat: 26.85, lon: 52.54, water: 'Persian Gulf' }, // 51 km from Iran, 51 km from any land
+  { lat: 27.37, lon: 51.81, water: 'Persian Gulf' }, // 51 km from Iran, 51 km from any land
+  { lat: 28.50, lon: 50.52, water: 'Persian Gulf' }, // 51 km from Iran, 51 km from any land
+  { lat: 29.45, lon: 49.80, water: 'Persian Gulf' }, // 51 km from Iran, 51 km from any land
+  { lat: 29.63, lon: 49.26, water: 'Persian Gulf' }, // 50 km from Iran, 50 km from any land
+  { lat: 29.56, lon: 48.90, water: 'Persian Gulf' }, // 51 km from Iran, 51 km from any land
 ];
 
 // Who is launching, when a report names an actor instead of a launch site.

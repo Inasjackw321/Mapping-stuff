@@ -7,6 +7,7 @@ import { SEA_POINTS } from '../src/gazetteer.js';
 // water, clear of the coast. Checked against the map's Natural Earth outline.
 const geo = JSON.parse(readFileSync(new URL('../public/data/region.geojson', import.meta.url), 'utf8'));
 const rings = geo.features.flatMap((f) => f.geometry.coordinates.flat());
+const iran = geo.features.filter((f) => f.properties.name === 'Iran').flatMap((f) => f.geometry.coordinates.flat());
 
 function onLand(lat, lon) {
   let inside = false;
@@ -20,11 +21,11 @@ function onLand(lat, lon) {
   return inside;
 }
 
-function kmToCoast(lat, lon) {
+function kmToCoast(lat, lon, of = rings) {
   const kx = 111.32 * Math.cos((lat * Math.PI) / 180);
   const ky = 110.57;
   let best = Infinity;
-  for (const ring of rings) {
+  for (const ring of of) {
     for (let i = 1; i < ring.length; i++) {
       const ax = (ring[i - 1][0] - lon) * kx, ay = (ring[i - 1][1] - lat) * ky;
       const dx = (ring[i][0] - lon) * kx - ax, dy = (ring[i][1] - lat) * ky - ay;
@@ -35,11 +36,19 @@ function kmToCoast(lat, lon) {
   return best;
 }
 
-test('every offshore point is in open water, away from the coast', () => {
+test('every offshore point is in open water, clear of any coast or island', () => {
   for (const p of SEA_POINTS) {
     const where = `${p.water} point at ${p.lat}, ${p.lon}`;
     assert.equal(onLand(p.lat, p.lon), false, `${where} is on land`);
-    const min = p.water === 'Strait of Hormuz' ? 15 : 29;
-    assert.ok(kmToCoast(p.lat, p.lon) >= min, `${where} is only ${kmToCoast(p.lat, p.lon).toFixed(0)} km from the coast`);
+    const km = kmToCoast(p.lat, p.lon);
+    assert.ok(km >= 12, `${where} is only ${km.toFixed(0)} km from land`);
+  }
+});
+
+test('offshore points in the open seas sit well out from the Iranian coast, so arrows reach out to sea', () => {
+  for (const p of SEA_POINTS) {
+    if (p.water === 'Strait of Hormuz') continue; // narrow: arrows aim at the strait itself
+    const km = kmToCoast(p.lat, p.lon, iran);
+    assert.ok(km >= 45, `${p.water} point at ${p.lat}, ${p.lon} is only ${km.toFixed(0)} km from Iran`);
   }
 });
