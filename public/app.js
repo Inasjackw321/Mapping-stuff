@@ -1,4 +1,5 @@
 /* global L */
+import { groupRoutes } from './routes.js';
 // Iran reports map: draws /api/events on a Leaflet map with a 24-hour scrubber.
 
 const HOUR = 3600000;
@@ -104,67 +105,98 @@ const visibleEvents = () => state.events.filter((e) => state.filters.has(e.type)
 // ── Map ───────────────────────────────────────────────────────────────
 const map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 12, worldCopyJump: true }).setView([27.6, 54.5], 6);
 L.control.zoom({ position: 'topright' }).addTo(map);
-map.createPane('outline').style.zIndex = 150;
-map.createPane('tracks').style.zIndex = 450;
+map.createPane('outline').style.zIndex = 150; // built-in coastline, under the tiles
+map.createPane('placeNames').style.zIndex = 250; // basemap labels: above tiles, below reports
+map.createPane('tracks').style.zIndex = 450; // arrows
+map.createPane('arrowLabels').style.zIndex = 650; // arrow labels: above the report symbols
+map.getPane('placeNames').style.pointerEvents = 'none';
+map.getPane('arrowLabels').style.pointerEvents = 'none';
 
-// Offline coastline/border layer under the tiles: visible if tiles fail to load.
+// Built-in coastline and borders: the "Plain" map, and what shows if tiles can't load.
 fetch('data/region.geojson')
   .then((r) => (r.ok ? r.json() : null))
   .then((g) => g && L.geoJSON(g, { pane: 'outline', interactive: false, attribution: 'Natural Earth', style: { color: '#36536a', weight: 1, fillColor: '#1b2c38', fillOpacity: 1 } }).addTo(map))
   .catch(() => {});
 
+// Esri's public basemaps work without an API key.
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
+const esri = (path, opts = {}) => L.tileLayer(`${ESRI}/${path}/MapServer/tile/{z}/{y}/{x}`, { maxNativeZoom: 16, maxZoom: 19, ...opts });
 const BASES = {
-  dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 19, attribution: '&copy; OpenStreetMap contributors &copy; CARTO' }),
-  satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }),
+  dark: [
+    esri('Canvas/World_Dark_Gray_Base', { attribution: 'Map &copy; Esri, HERE, Garmin, OpenStreetMap contributors' }),
+    esri('Canvas/World_Dark_Gray_Reference', { pane: 'placeNames' }),
+  ],
+  satellite: [
+    esri('World_Imagery', { maxNativeZoom: 18, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }),
+    esri('Reference/World_Boundaries_and_Places', { pane: 'placeNames' }),
+  ],
+  plain: [],
 };
-let base = 'dark';
-BASES.dark.addTo(map);
+let base = null;
+let tilesFailed = false;
+function setBase(next) {
+  if (next === base) return;
+  if (base) BASES[base].forEach((l) => map.removeLayer(l));
+  base = next;
+  BASES[base].forEach((l) => l.addTo(map));
+  document.querySelectorAll('.map-btn[data-base]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.base === base)));
+}
+// If a tile service won't load at all (offline, blocked), fall back to the plain map.
+for (const name of ['dark', 'satellite']) {
+  let loaded = 0;
+  let failed = 0;
+  BASES[name][0].on('tileload', () => { loaded++; });
+  BASES[name][0].on('tileerror', () => {
+    if (++failed >= 4 && !loaded && base === name) {
+      tilesFailed = true;
+      setBase('plain');
+      renderStatus();
+    }
+  });
+}
 
 const MapButtons = L.Control.extend({
   options: { position: 'topright' },
   onAdd() {
     const div = L.DomUtil.create('div', 'map-switch');
     div.innerHTML = `
-      <button type="button" class="map-btn" data-base="dark" aria-pressed="true">Map</button>
+      <button type="button" class="map-btn" data-base="dark" aria-pressed="false">Map</button>
       <button type="button" class="map-btn" data-base="satellite" aria-pressed="false">Satellite</button>
+      <button type="button" class="map-btn" data-base="plain" aria-pressed="false">Plain</button>
       <button type="button" class="map-btn" data-fit>Fit reports</button>`;
     L.DomEvent.disableClickPropagation(div);
     div.addEventListener('click', (ev) => {
       const btn = ev.target.closest('button');
       if (!btn) return;
       if (btn.dataset.fit !== undefined) return fitToReports(true);
-      const next = btn.dataset.base;
-      if (next === base) return;
-      map.removeLayer(BASES[base]);
-      BASES[next].addTo(map);
-      base = next;
-      div.querySelectorAll('[data-base]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.base === base)));
+      setBase(btn.dataset.base);
     });
     return div;
   },
 });
 new MapButtons().addTo(map);
+setBase('dark');
 
 const overlay = L.layerGroup().addTo(map);
 const markersById = new Map();
 
 // Arrows to a sea or a compass direction have a fixed on-screen length, so
-// they read as "pointing that way" at any zoom. Arrows to a named place run
+// they read as "heading that way" at any zoom. Arrows to a named place run
 // all the way there (curved when long).
-function arrowPoints(e, fanDeg, stack = 1) {
+function routePoints(r, fanDeg) {
   const z = map.getZoom();
-  const p0 = map.project([e.origin.lat, e.origin.lon], z);
-  const pt = map.project([e.target.lat, e.target.lon], z);
+  const p0 = map.project([r.origin.lat, r.origin.lon], z);
+  const pt = map.project([r.target.lat, r.target.lon], z);
   let v = pt.subtract(p0);
   let len = Math.hypot(v.x, v.y);
   if (len < 1) {
-    const b = ((e.target.bearing ?? 180) * Math.PI) / 180;
+    const b = ((r.target.bearing ?? 180) * Math.PI) / 180;
     v = L.point(Math.sin(b), -Math.cos(b));
     len = 1;
   }
   const ux = v.x / len;
   const uy = v.y / len;
-  if (e.target.kind === 'place') {
+  if (r.target.kind === 'place') {
     if (len < 260) return [p0, pt];
     const mid = p0.add(pt).divideBy(2);
     const ctrl = L.point(mid.x - uy * len * 0.18, mid.y + ux * len * 0.18);
@@ -178,68 +210,123 @@ function arrowPoints(e, fanDeg, stack = 1) {
   const a = (fanDeg * Math.PI) / 180;
   const rx = ux * Math.cos(a) - uy * Math.sin(a);
   const ry = ux * Math.sin(a) + uy * Math.cos(a);
-  // Stacked arrows get a little longer so their heads fan apart.
-  const length = Math.min(Math.max(len, 52 + 5 * Math.min(stack - 1, 12)), 150);
+  // Seas get a short minimum so the arrow doesn't run past the strait onto
+  // land; bare compass directions have no real end point, so they get more.
+  const length = Math.min(Math.max(len, r.target.kind === 'direction' ? 80 : 44), 150);
   return [p0, L.point(p0.x + rx * length, p0.y + ry * length)];
 }
 
-function drawArrow(e, opacity, fan, labels) {
+const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+
+// Finds a spot for an arrow's label near its head: ahead of it first, then
+// either side, above or below. Prefers spots clear of other labels and of
+// report symbols; settles for clear of other labels.
+function placeLabel(tip, ux, uy, w, labels) {
+  const h = 16;
+  const gap = 7;
+  const ax = tip.x + ux * gap;
+  const ay = tip.y + uy * gap;
+  const at = (x0, y0, align) => ({ x0, y0, x1: x0 + w, y1: y0 + h, align });
+  const ahead = Math.abs(uy) > 0.85
+    ? at(ax - w / 2, uy > 0 ? ay : ay - h, 'center')
+    : ux >= 0 ? at(ax, ay - h / 2, 'left') : at(ax - w, ay - h / 2, 'right');
+  const spots = [
+    ahead,
+    at(tip.x + 11, tip.y - h / 2, 'left'),
+    at(tip.x - 11 - w, tip.y - h / 2, 'right'),
+    at(tip.x - w / 2, tip.y - 11 - h, 'center'),
+    at(tip.x - w / 2, tip.y + 11, 'center'),
+  ];
+  return (
+    spots.find((s) => !labels.boxes.some((b) => overlaps(s, b)) && !labels.glyphs.some((b) => overlaps(s, b))) ||
+    spots.find((s) => !labels.boxes.some((b) => overlaps(s, b))) ||
+    null
+  );
+}
+
+function drawRoute(r, opacity, fanDeg, labels) {
   const z = map.getZoom();
-  const pts = arrowPoints(e, fan.deg, fan.n);
-  // Start just outside the launch glyph.
+  const pts = routePoints(r, fanDeg);
+  // Start just outside the launch symbol.
   const d0 = pts[1].subtract(pts[0]);
   const l0 = Math.hypot(d0.x, d0.y) || 1;
-  pts[0] = pts[0].add(L.point((d0.x / l0) * 9, (d0.y / l0) * 9));
+  pts[0] = pts[0].add(L.point((d0.x / l0) * 10, (d0.y / l0) * 10));
   const tip = pts[pts.length - 1];
   const prev = pts[pts.length - 2];
-  const dx = tip.x - prev.x;
-  const dy = tip.y - prev.y;
-  const dl = Math.hypot(dx, dy) || 1;
-  const ux = dx / dl;
-  const uy = dy / dl;
-  const back = L.point(tip.x - ux * 12, tip.y - uy * 12);
-  const head = [tip, L.point(back.x - uy * 6.5, back.y + ux * 6.5), L.point(back.x + uy * 6.5, back.y - ux * 6.5)];
+  const dl = Math.hypot(tip.x - prev.x, tip.y - prev.y) || 1;
+  const ux = (tip.x - prev.x) / dl;
+  const uy = (tip.y - prev.y) / dl;
+  // More launches on a route, slightly heavier arrow.
+  const weight = 2.4 + Math.min(r.count - 1, 6) * 0.3;
+  const headLen = 11 + weight;
+  const headHalf = 5 + weight * 0.75;
+  const back = L.point(tip.x - ux * headLen, tip.y - uy * headLen);
+  const head = [tip, L.point(back.x - uy * headHalf, back.y + ux * headHalf), L.point(back.x + uy * headHalf, back.y - ux * headHalf)];
   const shaft = [...pts.slice(0, -1), back];
   const ll = (arr) => arr.map((p) => map.unproject(p, z));
-  const color = COLORS[TYPES[e.type].group];
-  const dashed = e.type === 'uav' ? '7 5' : e.target.uncertain || e.origin.inferred ? '2 6' : null;
+  const color = COLORS[TYPES[r.type].group];
+  const dashed = r.type === 'uav' ? '7 5' : r.uncertain ? '2 6' : null;
 
   const group = L.featureGroup([
-    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: 5.5, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
-    L.polyline(ll(shaft), { pane: 'tracks', color, weight: 2.4, opacity, dashArray: dashed, lineCap: 'round', className: 'track' }),
-    L.polygon(ll(head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: color, fillOpacity: opacity, opacity: opacity * 0.85 }),
+    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: weight + 3.2, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
+    L.polyline(ll(shaft), { pane: 'tracks', color, weight, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
+    L.polygon(ll(head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: color, fillOpacity: opacity, opacity: opacity * 0.85, interactive: false }),
+    // Wide invisible line so the arrow is easy to hover and tap.
+    L.polyline(ll(pts), { pane: 'tracks', color: '#000', weight: 18, opacity: 0, lineCap: 'round' }),
   ]);
-  group.bindTooltip(tipText(e), { className: 'trk-tip', sticky: true });
-  group.on('click', () => openEvent(e.id, false));
-  const out = { group, label: null };
+  group.bindTooltip(routeTip(r), { className: 'trk-tip', sticky: true });
+  group.on('click', () => openEvent(r.newest.id, false));
+  const out = { group, labels: [] };
 
-  // One label per sea or direction (on its newest arrow), skipped if it
-  // would sit on top of a label already drawn.
-  if (labels && e.target.kind !== 'place' && !labels.names.has(e.target.name)) {
-    const flip = ux < -0.2;
-    const ax = tip.x + ux * 8;
-    const ay = tip.y + uy * 8;
-    const w = e.target.name.length * 6.6 + 8;
-    const box = { x0: flip ? ax - w : ax, x1: flip ? ax : ax + w, y0: ay - 8, y1: ay + 8 };
-    const clash = labels.boxes.some((b) => box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0);
-    if (clash) return out;
-    labels.names.add(e.target.name);
-    labels.boxes.push(box);
-    const at = map.unproject(L.point(ax, ay), z);
-    const label = L.marker(at, {
-      pane: 'tracks',
-      interactive: false,
-      keyboard: false,
-      icon: L.divIcon({ className: `arrow-label${flip ? ' flip' : ''}`, html: `<span style="${flip ? 'position:absolute;right:0;' : ''}">${esc(e.target.name)}</span>`, iconSize: [0, 0], iconAnchor: [0, 7] }),
-      opacity,
-    });
-    out.label = label;
+  // How many launches the arrow stands for: a badge on the shaft when
+  // there's room, otherwise next to the name at the head.
+  const count = r.count > 1 ? `×${r.count}` : '';
+  const shaftLen = shaft.reduce((sum, p, i) => (i ? sum + p.distanceTo(shaft[i - 1]) : 0), 0);
+  const badge = count && shaftLen >= 70;
+  out.labels = [];
+  const labelOpacity = Math.max(opacity, 0.75);
+  if (badge) {
+    const w = count.length * 7 + 12;
+    // Middle of the shaft first, then a bit either side if that spot's taken.
+    const pointAt = (f) => (shaft.length > 2 ? shaft[Math.round(f * (shaft.length - 1))] : shaft[0].add(shaft[1].subtract(shaft[0]).multiplyBy(f)));
+    const spots = [0.5, 0.35, 0.65].map(pointAt).map((c) => ({ x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y - 9, y1: c.y + 9 }));
+    const spot = spots.find((b) => !labels.boxes.some((o) => overlaps(b, o))) || spots[0];
+    labels.boxes.push(spot);
+    out.labels.push(L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
+      pane: 'arrowLabels', interactive: false, keyboard: false, opacity: labelOpacity,
+      icon: L.divIcon({ className: 'route-count', html: `<span style="border-color:${color}">${count}</span>`, iconSize: [w, 18], iconAnchor: [0, 0] }),
+    }));
   }
+
+  // Name the sea or direction it's heading for, unless the same name is
+  // already labelled nearby (newest routes label first).
+  const seen = labels.names.get(r.target.name) || [];
+  const named = r.target.kind !== 'place' && !seen.some((p) => p.distanceTo(tip) < 120);
+  const headCount = count && !badge ? count : '';
+  if (!named && !headCount) return out;
+  const text = [named ? r.target.name : '', headCount].filter(Boolean).join(' ');
+  const spot = placeLabel(tip, ux, uy, text.length * 6.9 + 6, labels);
+  if (!spot) return out;
+  if (named) labels.names.set(r.target.name, [...seen, tip]);
+  labels.boxes.push(spot);
+  const html = `<span style="text-align:${spot.align}">${named ? esc(r.target.name) : ''}${named && headCount ? ' ' : ''}${headCount ? `<b>${headCount}</b>` : ''}</span>`;
+  out.labels.push(L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
+    pane: 'arrowLabels', interactive: false, keyboard: false, opacity: labelOpacity,
+    icon: L.divIcon({ className: 'arrow-label', html, iconSize: [spot.x1 - spot.x0, spot.y1 - spot.y0], iconAnchor: [0, 0] }),
+  }));
   return out;
 }
 
 function tipText(e) {
   return `${fmtZ(e.t)} ${titleOf(e)}, ${routeText(e)}`;
+}
+
+function routeTip(r) {
+  const e = r.newest;
+  if (r.reports === 1) return tipText(e);
+  const noun = r.type === 'uav' ? 'drone' : 'missile';
+  const amount = r.count === r.reports ? `${r.count} ${noun} launches` : `${r.count} ${noun}s in ${r.reports} reports`;
+  return `${amount}, ${routeText(e)}, ${fmtZ(r.events[0].t)} to ${fmtZ(e.t)}`;
 }
 
 function popupHtml(e) {
@@ -270,45 +357,45 @@ function renderMap() {
   markersById.clear();
   const vis = visibleEvents();
   const W = windowMs();
+  const z = map.getZoom();
   const pulse = state.live || state.playing;
+  const fade = (t) => 1 - 0.55 * Math.min(1, (state.cursor - t) / W);
 
-  // Repeated launches along the same line fan out a little so each one shows.
-  const fans = new Map();
-  for (const e of vis) {
-    if (!e.target || !e.origin || e.target.kind === 'place') continue;
-    const key = `${e.origin.name}|${e.target.name}`;
-    if (!fans.has(key)) fans.set(key, []);
-    fans.get(key).push(e);
+  // One arrow per route. Routes of different kinds on the same line (a
+  // missile and a drone launch, say) splay apart a little.
+  // Launch sites a few pixels apart on screen ("Jask" and "Hara Forest" when
+  // zoomed out) share one arrow; zoom in and they split.
+  const sameSpot = (a, b) => map.project([a.lat, a.lon], z).distanceTo(map.project([b.lat, b.lon], z)) < 18;
+  const routes = groupRoutes(vis, { sameSpot });
+  const sameLine = new Map();
+  for (const r of routes) {
+    const k = `${r.origin.name}|${r.target.name}`;
+    sameLine.set(k, [...(sameLine.get(k) || []), r]);
   }
   const fanOf = new Map();
-  for (const list of fans.values()) {
-    const n = list.length;
-    const step = Math.min(6, 40 / Math.max(1, n - 1));
-    list.forEach((e, i) => fanOf.set(e.id, { deg: (i - (n - 1) / 2) * step, n }));
-  }
+  for (const list of sameLine.values()) list.forEach((r, i) => fanOf.set(r.key, (i - (list.length - 1) / 2) * 8));
 
-  // Arrows are drawn newest first so the newest one claims each label.
-  // They're added oldest first so newer arrows sit on top.
-  const labels = { names: new Set(), boxes: [] };
-  const drawn = [];
-  for (let i = vis.length - 1; i >= 0; i--) {
-    const e = vis[i];
-    if (!e.target || !e.origin) continue;
-    const age = state.cursor - e.t;
-    drawn.push(drawArrow(e, 1 - 0.55 * Math.min(1, age / W), fanOf.get(e.id) || { deg: 0, n: 1 }, labels));
-  }
+  // Newest routes pick label spots first; arrows are added oldest first so
+  // newer ones sit on top.
+  const glyphs = vis.map((e) => {
+    const p = map.project([placeOf(e).lat, placeOf(e).lon], z);
+    return { x0: p.x - 10, x1: p.x + 10, y0: p.y - 10, y1: p.y + 10 };
+  });
+  const labels = { names: new Map(), boxes: [], glyphs };
+  const drawn = routes.slice().reverse().map((r) => drawRoute(r, fade(r.newest.t), fanOf.get(r.key) || 0, labels));
   drawn.reverse().forEach((d) => overlay.addLayer(d.group));
-  drawn.forEach((d) => d.label && overlay.addLayer(d.label));
+  drawn.forEach((d) => d.labels.forEach((l) => overlay.addLayer(l)));
 
   vis.forEach((e, i) => {
     const age = state.cursor - e.t;
-    const opacity = 1 - 0.55 * Math.min(1, age / W);
+    const opacity = fade(e.t);
     const loc = placeOf(e);
     const fresh = pulse && age <= 10 * MIN;
     const marker = L.marker([loc.lat, loc.lon], {
       icon: L.divIcon({ className: `glyph${fresh ? ' is-fresh' : ''}`, html: glyphSvg(e.type), iconSize: [18, 18], iconAnchor: [9, 9] }),
       opacity,
-      zIndexOffset: i,
+      // Launch symbols sit on top, so an arrow never seems to start from something else.
+      zIndexOffset: (TYPES[e.type].group === 'launch' ? 1000 : 0) + i,
       keyboard: false,
       title: tipText(e),
     });
@@ -578,7 +665,8 @@ function renderStatus() {
   if (!state.data) return;
   const n = state.events.length;
   const updated = state.data.lastRefresh ? `Updated ${ago(Date.parse(state.data.lastRefresh))}.` : 'Waiting for the first update.';
-  statusEl.innerHTML = `<strong>${n}</strong> mapped report${n === 1 ? '' : 's'} in the last ${state.data.windowHours} hours. ${esc(updated)}`;
+  const tiles = tilesFailed && base === 'plain' ? " Map tiles didn't load, so this is the plain map." : '';
+  statusEl.innerHTML = `<strong>${n}</strong> mapped report${n === 1 ? '' : 's'} in the last ${state.data.windowHours} hours. ${esc(updated)}${esc(tiles)}`;
 }
 function setBanner(text) {
   const b = document.getElementById('banner');

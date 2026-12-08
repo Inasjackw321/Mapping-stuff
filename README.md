@@ -10,9 +10,16 @@ A live map of launch, explosion and air-activity reports posted to the
   water it's heading for.
 - A report naming two places ("from Yemen toward Riyadh") draws the arrow all
   the way between them.
+- Repeated launches along the same route share one arrow with a count, like
+  "Gulf of Oman ×12", instead of piling up. Launch sites close together on
+  screen share an arrow too, and split apart as you zoom in. Hover an arrow to
+  see the times; click it for the latest report.
 - Explosions, smoke, air defence, jets, drones and ship activity show as
   symbols. Colour gives the kind of thing (launch, impact, air, other) and the
   shape gives the exact type.
+- Three map styles: **Map** (dark, with place names), **Satellite**, and
+  **Plain**, a built-in coastline map that needs no internet for tiles. If map
+  tiles can't load, it switches to Plain by itself.
 - The strip along the bottom shows every report in the last 24 hours. Drag it
   to look back, pick how much time to show (1 to 24 hours), or press play to
   watch the day unfold. **Live** follows the newest reports.
@@ -62,6 +69,7 @@ All optional, set as environment variables:
 - `src/store.js` keeps the last 24 hours in memory, merges the same report
   posted twice, and keeps showing the last good data if Telegram can't be
   reached.
+- `public/routes.js` groups launches that share a route into one arrow.
 - `server.js` serves the page from `public/` and the reports at `/api/events`.
 
 Run the tests with:
@@ -84,9 +92,10 @@ npm test
 
 ## Credits
 
-Map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors © [CARTO](https://carto.com/attributions); satellite imagery ©
-Esri, Maxar, Earthstar Geographics. The offline coastline layer is built from
+Map tiles © Esri, HERE, Garmin and
+[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors;
+satellite imagery © Esri, Maxar, Earthstar Geographics. Both come from Esri's
+public basemaps, which need no API key. The offline coastline layer is built from
 [Natural Earth](https://www.naturalearthdata.com) (public domain) by
 `scripts/build-outline.mjs`. Map library: [Leaflet](https://leafletjs.com)
 (BSD-2-Clause, bundled in `public/vendor/leaflet`).

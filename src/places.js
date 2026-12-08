@@ -100,9 +100,11 @@ export function destination(a, bearing, km) {
 }
 
 // "Toward the sea" from a coastal launch site: the nearest offshore point.
-export function nearestSea(origin) {
+// Nearest offshore point to `origin`, optionally only points in one sea.
+export function nearestSea(origin, water = null) {
   let best = null;
   for (const p of SEA_POINTS) {
+    if (water && p.water !== water) continue;
     const d = distanceKm(origin, p);
     if (!best || d < best.d) best = { d, p };
   }

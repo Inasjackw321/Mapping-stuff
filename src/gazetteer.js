@@ -233,8 +233,10 @@ export const PLACES = [
 export const WATERS = [
   { name: 'Eastern Strait of Hormuz', aliases: ['eastern Strait of Hormuz', 'east of the Strait of Hormuz'], lat: 26.35, lon: 56.75 },
   { name: 'Strait of Hormuz', aliases: ['Strait of Hormuz', 'Strait of Hormoz', 'Hormuz Strait', 'SoH', 'the strait', 'Hormuz'], lat: 26.57, lon: 56.30 },
-  { name: 'Persian Gulf', aliases: ['Persian Gulf', 'Arabian Gulf'], lat: 27.0, lon: 51.5 },
-  { name: 'Gulf of Oman', aliases: ['Gulf of Oman', 'Sea of Oman', 'Oman Sea', 'Makran Sea'], lat: 24.7, lon: 58.6 },
+  // aimNearest: big seas, so an arrow toward one heads for the nearest open
+  // water (from SEA_POINTS) rather than the middle of the sea.
+  { name: 'Persian Gulf', aliases: ['Persian Gulf', 'Arabian Gulf'], lat: 27.0, lon: 51.5, aimNearest: true },
+  { name: 'Gulf of Oman', aliases: ['Gulf of Oman', 'Sea of Oman', 'Oman Sea', 'Makran Sea'], lat: 24.7, lon: 58.6, aimNearest: true },
   { name: 'Arabian Sea', aliases: ['Arabian Sea'], lat: 18.0, lon: 63.0 },
   { name: 'Red Sea', aliases: ['Red Sea'], lat: 20.0, lon: 38.5 },
   { name: 'Bab el-Mandeb', aliases: ['Bab el-Mandeb', 'Bab al-Mandab'], lat: 12.6, lon: 43.4 },

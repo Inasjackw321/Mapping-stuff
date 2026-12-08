@@ -255,3 +255,16 @@ test('extractEnglish drops the trailing "𝕏 · @shin_persian" signature', () =
   const { lines } = extractEnglish('Shin ✓  @hey_itsmyturn\n\nUAV over Jask\n\n𝕏  ·  @shin_persian');
   assert.deepEqual(lines, ['UAV over Jask']);
 });
+
+test('a launch toward a big sea points at the nearest open water, not the middle of the sea', () => {
+  const e = only(parsePost(post('2 missiles launched from Kuhestak toward the Gulf of Oman.')));
+  assert.equal(e.target.name, 'Gulf of Oman');
+  assert.deepEqual([e.target.lat, e.target.lon], [25.95, 57.25]);
+  assert.ok(e.target.bearing > 150 && e.target.bearing < 210, `bearing ${e.target.bearing} should be roughly south`);
+});
+
+test('a launch toward the Strait of Hormuz still aims at the strait itself', () => {
+  const e = only(parsePost(post('Missile launch from Qeshm toward the Strait of Hormuz.')));
+  assert.equal(e.target.name, 'Strait of Hormuz');
+  assert.deepEqual([e.target.lat, e.target.lon], [26.57, 56.3]);
+});

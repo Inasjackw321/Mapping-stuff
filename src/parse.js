@@ -210,6 +210,10 @@ function resolveTarget(t, origin) {
     if (!origin) return null;
     return { name: t.name, kind: 'direction', bearing: t.bearing, ...destination(origin, t.bearing, 60), ...extra };
   }
+  if (t.kind === 'water' && t.place.aimNearest && origin) {
+    const sea = nearestSea(origin, t.place.name);
+    if (sea) return { ...sea, kind: 'water', bearing: Math.round(bearingDeg(origin, sea)), ...extra };
+  }
   const pt = toPoint(t.place, { kind: t.kind, ...extra });
   if (origin) pt.bearing = Math.round(bearingDeg(origin, pt));
   return pt;
