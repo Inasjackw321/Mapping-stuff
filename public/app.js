@@ -1,11 +1,17 @@
 /* global L */
 import { linesOf, fanAngles } from './routes.js';
-// Iran reports map: draws /api/events on a Leaflet map with a 24-hour scrubber.
+import { stripTicks, planFrames, spanText, dayText } from './timeline.js';
+import { buildPalette, makeMapper, createGif } from './gif.js';
+// Iran reports map: draws /api/events on a Leaflet map with a timeline of up
+// to 30 days, and can play any stretch of it as a GIF.
 
 const HOUR = 3600000;
 const MIN = 60000;
 const TEHRAN_OFFSET = 210 * MIN;
-const PLAY_SECONDS = 40; // a full 24h plays in this long
+const DAY = 24 * HOUR;
+// How long the play button takes to run through each timeline range.
+const PLAY_SECONDS = { 24: 40, 72: 60, 168: 75, 720: 120 };
+const RANGE_TEXT = { 24: 'the last 24 hours', 72: 'the last 3 days', 168: 'the last 7 days', 720: 'the last 30 days' };
 
 const css = getComputedStyle(document.documentElement);
 const COLORS = {
@@ -15,6 +21,8 @@ const COLORS = {
   other: css.getPropertyValue('--c-other').trim() || '#9aa7b0',
 };
 const HALO = css.getPropertyValue('--halo').trim() || '#071017';
+const INK = css.getPropertyValue('--ink').trim() || '#0e1b26';
+const UI_FONT = '"Barlow Semi Condensed", "Arial Narrow", sans-serif';
 
 // Colour says what kind of thing happened; shape says exactly what.
 const TYPES = {
@@ -40,22 +48,25 @@ function starPath(cx, cy, outer, inner, points) {
   }
   return `${d}Z`;
 }
+const circle = (r) => `M${9 - r} 9a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+// Each symbol as SVG path data on an 18×18 grid, so the same shapes draw on
+// the map (SVG) and into GIFs (canvas).
 const SHAPES = {
-  triangle: '<path d="M9 2.2 15.9 14.8H2.1Z"/>',
-  burst: `<path d="${starPath(9, 9, 8, 3.6, 8)}"/>`,
-  cloud: '<path d="M5.4 14.2a3.4 3.4 0 0 1-.5-6.8 4.4 4.4 0 0 1 8.5 1.3 2.8 2.8 0 0 1-.3 5.5Z"/>',
-  ring: '<circle cx="9" cy="9" r="6"/>',
-  chevron: '<path d="M9 2 15.6 15.2 9 11.8 2.4 15.2Z"/>',
-  diamond: '<path d="M9 2.2 15.8 9 9 15.8 2.2 9Z"/>',
-  hull: '<path d="M2 9.6h14l-3 5.4H5Z"/>',
-  square: '<path d="M4 4h10v10H4Z"/>',
-  dot: '<circle cx="9" cy="9" r="4.2"/>',
+  triangle: 'M9 2.2 15.9 14.8H2.1Z',
+  burst: starPath(9, 9, 8, 3.6, 8),
+  cloud: 'M5.4 14.2a3.4 3.4 0 0 1-.5-6.8 4.4 4.4 0 0 1 8.5 1.3 2.8 2.8 0 0 1-.3 5.5Z',
+  ring: circle(6),
+  chevron: 'M9 2 15.6 15.2 9 11.8 2.4 15.2Z',
+  diamond: 'M9 2.2 15.8 9 9 15.8 2.2 9Z',
+  hull: 'M2 9.6h14l-3 5.4H5Z',
+  square: 'M4 4h10v10H4Z',
+  dot: circle(4.2),
 };
 
 function glyphSvg(type) {
   const t = TYPES[type] || TYPES.other;
   const c = COLORS[t.group];
-  const shape = SHAPES[t.shape];
+  const shape = `<path d="${SHAPES[t.shape]}"/>`;
   const body = t.fill
     ? `<g fill="${c}">${shape}</g>`
     : `<g fill="none" stroke="${c}" stroke-width="2.3" stroke-linejoin="round">${shape}</g>`;
@@ -69,7 +80,6 @@ const safeUrl = (u) => (/^https:\/\/(?:telegram\.dog|t\.me)\/[\w/]+$/.test(u || 
 const pad = (n) => String(n).padStart(2, '0');
 const fmtZ = (ms) => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`; };
 const fmtTehran = (ms) => { const d = new Date(ms + TEHRAN_OFFSET); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
-const fmtDay = (ms) => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 function ago(ms) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (s < 60) return `${s}s ago`;
@@ -92,7 +102,8 @@ const state = {
   start: Date.now() - 24 * HOUR,
   end: Date.now(),
   cursor: Date.now(),
-  windowH: 6,
+  rangeH: 24, // how far back the timeline goes
+  windowH: 6, // how much of it the map shows at once
   live: true,
   playing: false,
   filters: new Set(Object.keys(TYPES).filter((k) => k !== 'other')),
@@ -114,14 +125,21 @@ map.getPane('placeNames').style.pointerEvents = 'none';
 map.getPane('arrowLabels').style.pointerEvents = 'none';
 
 // Built-in coastline and borders: the "Plain" map, and what shows if tiles can't load.
+const OUTLINE = { color: '#36536a', fillColor: '#1b2c38' };
+let outlineGeo = null;
 fetch('data/region.geojson')
   .then((r) => (r.ok ? r.json() : null))
-  .then((g) => g && L.geoJSON(g, { pane: 'outline', interactive: false, attribution: 'Natural Earth', style: { color: '#36536a', weight: 1, fillColor: '#1b2c38', fillOpacity: 1 } }).addTo(map))
+  .then((g) => {
+    if (!g) return;
+    outlineGeo = g;
+    L.geoJSON(g, { pane: 'outline', interactive: false, attribution: 'Natural Earth', style: { color: OUTLINE.color, weight: 1, fillColor: OUTLINE.fillColor, fillOpacity: 1 } }).addTo(map);
+  })
   .catch(() => {});
 
-// Esri's public basemaps work without an API key.
+// Esri's public basemaps work without an API key. They allow cross-origin
+// use, which lets a GIF copy the tiles.
 const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
-const esri = (path, opts = {}) => L.tileLayer(`${ESRI}/${path}/MapServer/tile/{z}/{y}/{x}`, { maxNativeZoom: 16, maxZoom: 19, ...opts });
+const esri = (path, opts = {}) => L.tileLayer(`${ESRI}/${path}/MapServer/tile/{z}/{y}/{x}`, { maxNativeZoom: 16, maxZoom: 19, crossOrigin: 'anonymous', ...opts });
 const BASES = {
   dark: [
     esri('Canvas/World_Dark_Gray_Base', { attribution: 'Map &copy; Esri, HERE, Garmin, OpenStreetMap contributors' }),
@@ -164,12 +182,14 @@ const MapButtons = L.Control.extend({
       <button type="button" class="map-btn" data-base="dark" aria-pressed="false">Map</button>
       <button type="button" class="map-btn" data-base="satellite" aria-pressed="false">Satellite</button>
       <button type="button" class="map-btn" data-base="plain" aria-pressed="false">Plain</button>
-      <button type="button" class="map-btn" data-fit>Fit reports</button>`;
+      <button type="button" class="map-btn" data-fit>Fit reports</button>
+      <button type="button" class="map-btn" data-gif aria-haspopup="dialog">Make GIF</button>`;
     L.DomEvent.disableClickPropagation(div);
     div.addEventListener('click', (ev) => {
       const btn = ev.target.closest('button');
       if (!btn) return;
       if (btn.dataset.fit !== undefined) return fitToReports(true);
+      if (btn.dataset.gif !== undefined) return openGifDialog();
       setBase(btn.dataset.base);
     });
     return div;
@@ -248,10 +268,11 @@ function placeLabel(tip, ux, uy, w, labels) {
   );
 }
 
-function drawArrow(e, opacity, labels, angle) {
-  const z = map.getZoom();
+// An arrow's geometry in pixels at the current zoom: the line it follows (for
+// hit testing), the shaft and the head as drawn, and its colour and dashes.
+function arrowShape(e, angle) {
   const pts = arrowPoints(e, angle);
-  hitShapes.push({ e, pts: pts.slice() });
+  const line = pts.slice();
   // Start just outside the launch symbol.
   const d0 = pts[1].subtract(pts[0]);
   const l0 = Math.hypot(d0.x, d0.y) || 1;
@@ -266,33 +287,52 @@ function drawArrow(e, opacity, labels, angle) {
   const headLen = Math.min(12, Math.max(7, total * 0.5));
   const headHalf = headLen * 0.5;
   const back = L.point(tip.x - ux * headLen, tip.y - uy * headLen);
-  const head = [tip, L.point(back.x - uy * headHalf, back.y + ux * headHalf), L.point(back.x + uy * headHalf, back.y - ux * headHalf)];
-  const shaft = [...pts.slice(0, -1), back];
+  return {
+    line,
+    shaft: [...pts.slice(0, -1), back],
+    head: [tip, L.point(back.x - uy * headHalf, back.y + ux * headHalf), L.point(back.x + uy * headHalf, back.y - ux * headHalf)],
+    tip,
+    ux,
+    uy,
+    color: COLORS[TYPES[e.type].group],
+    dash: e.type === 'uav' ? [7, 5] : e.target.uncertain || e.origin.inferred ? [2, 6] : null,
+  };
+}
+
+// Where to name the sea, strait or direction an arrow heads for, unless the
+// same name is already labelled nearby (newest arrows label first). Named
+// places already have a label on the map. Zoomed far out there's no room.
+function labelSpot(e, shape, labels, z) {
+  if (e.target.kind === 'place' || z < 6) return null;
+  const seen = labels.names.get(e.target.name) || [];
+  if (seen.some((p) => p.distanceTo(shape.tip) < 120)) return null;
+  const spot = placeLabel(shape.tip, shape.ux, shape.uy, e.target.name.length * 6.9 + 6, labels);
+  if (!spot) return null;
+  labels.names.set(e.target.name, [...seen, shape.tip]);
+  labels.boxes.push(spot);
+  return spot;
+}
+
+function drawArrow(e, opacity, labels, angle) {
+  const z = map.getZoom();
+  const s = arrowShape(e, angle);
+  hitShapes.push({ e, pts: s.line });
   const ll = (arr) => arr.map((p) => map.unproject(p, z));
-  const color = COLORS[TYPES[e.type].group];
-  const dashed = e.type === 'uav' ? '7 5' : e.target.uncertain || e.origin.inferred ? '2 6' : null;
+  const dashArray = s.dash ? s.dash.join(' ') : null;
 
   const group = L.featureGroup([
-    L.polyline(ll(shaft), { pane: 'tracks', color: HALO, weight: 5, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
-    L.polyline(ll(shaft), { pane: 'tracks', color, weight: 2.2, opacity, dashArray: dashed, lineCap: 'round', interactive: false }),
-    L.polygon(ll(head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: color, fillOpacity: opacity, opacity: opacity * 0.85, interactive: false }),
+    L.polyline(ll(s.shaft), { pane: 'tracks', color: HALO, weight: 5, opacity: opacity * 0.85, lineCap: 'round', interactive: false }),
+    L.polyline(ll(s.shaft), { pane: 'tracks', color: s.color, weight: 2.2, opacity, dashArray, lineCap: 'round', interactive: false }),
+    L.polygon(ll(s.head), { pane: 'tracks', color: HALO, weight: 1.5, fillColor: s.color, fillOpacity: opacity, opacity: opacity * 0.85, interactive: false }),
     // Wide invisible line so the arrow is easy to hover and tap.
-    L.polyline(ll(pts), { pane: 'tracks', color: '#000', weight: 16, opacity: 0, lineCap: 'round' }),
+    L.polyline(ll(s.line), { pane: 'tracks', color: '#000', weight: 16, opacity: 0, lineCap: 'round' }),
   ]);
   group.bindTooltip(tipText(e), { className: 'trk-tip', sticky: true });
   group.on('click', pick);
   const out = { group, label: null };
 
-  // Name the sea, strait or direction it's heading for, unless the same name
-  // is already labelled nearby (newest arrows label first). Named places
-  // already have a label on the map. Zoomed far out there's no room for them.
-  if (e.target.kind === 'place' || z < 6) return out;
-  const seen = labels.names.get(e.target.name) || [];
-  if (seen.some((p) => p.distanceTo(tip) < 120)) return out;
-  const spot = placeLabel(tip, ux, uy, e.target.name.length * 6.9 + 6, labels);
+  const spot = labelSpot(e, s, labels, z);
   if (!spot) return out;
-  labels.names.set(e.target.name, [...seen, tip]);
-  labels.boxes.push(spot);
   out.label = L.marker(map.unproject(L.point(spot.x0, spot.y0), z), {
     pane: 'arrowLabels',
     interactive: false,
@@ -539,7 +579,7 @@ function renderFeed() {
     li.className = 'feed-empty';
     li.textContent = state.events.length
       ? `Nothing reported in this ${span}. Pick a longer window or drag the timeline back.`
-      : 'No reports in the last 24 hours yet.';
+      : `No reports in ${RANGE_TEXT[state.rangeH]} yet.`;
     feedEl.replaceChildren(li);
     return;
   }
@@ -606,17 +646,19 @@ function renderStrip() {
   const x = (t) => ((t - state.start) / span) * w;
   const base = h - 1;
   const top = 15;
-  let svg = '';
-  const every = w < 420 ? 6 : 3;
-  const firstHour = Math.ceil(state.start / HOUR) * HOUR;
-  for (let t = firstHour; t <= state.end; t += HOUR) {
-    const hr = new Date(t).getUTCHours();
-    const xi = x(t).toFixed(1);
-    svg += `<line class="hour" x1="${xi}" x2="${xi}" y1="${hr % every === 0 ? top - 2 : base - 6}" y2="${base}"/>`;
-    if (hr % every === 0 && x(t) > 14 && x(t) < w - 14) {
-      const label = hr === 0 ? fmtDay(t) : `${pad(hr)}Z`;
-      svg += `<text class="hour-label" x="${xi}" y="10" text-anchor="middle">${esc(label)}</text>`;
-    }
+  let svg = '<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#132430"/><line x1="0" y1="0" x2="0" y2="6" stroke="#27404f" stroke-width="2"/></pattern></defs>';
+  const { ticks } = stripTicks(state.start, state.end, w);
+  for (const tk of ticks) {
+    const xi = x(tk.t).toFixed(1);
+    svg += `<line class="hour" x1="${xi}" x2="${xi}" y1="${tk.major ? top - 2 : base - 6}" y2="${base}"/>`;
+    if (tk.text) svg += `<text class="hour-label" x="${xi}" y="10" text-anchor="middle">${esc(tk.text)}</text>`;
+  }
+  // Older reports still being read from the channel.
+  const loadedFrom = historyFrom();
+  if (loadedFrom > state.start + MIN) {
+    const xl = Math.min(w, x(loadedFrom));
+    svg += `<rect class="not-loaded" x="0" y="${top}" width="${xl.toFixed(1)}" height="${base - top}"><title>Still loading these reports</title></rect>`;
+    if (xl > 90) svg += `<text class="not-loaded-label" x="${(xl / 2).toFixed(1)}" y="${(top + base) / 2 + 4}" text-anchor="middle">Loading…</text>`;
   }
   const x0 = Math.max(0, x(state.cursor - windowMs()));
   const x1 = x(state.cursor);
@@ -662,7 +704,14 @@ scrub.addEventListener('pointermove', (ev) => {
 });
 scrub.addEventListener('pointerleave', () => { tip.hidden = true; });
 
-// ── Window, live, play ────────────────────────────────────────────────
+// ── Range, window, live, play ─────────────────────────────────────────
+const rangeSel = document.getElementById('range');
+rangeSel.addEventListener('change', () => {
+  state.rangeH = Number(rangeSel.value);
+  if (!state.playing) playBtn.setAttribute('aria-label', `Play ${RANGE_TEXT[state.rangeH]}`);
+  updateRange();
+  render();
+});
 const windowBtns = document.querySelectorAll('.tl-window button');
 windowBtns.forEach((b) => b.addEventListener('click', () => { state.windowH = Number(b.dataset.hours); render(); }));
 const liveBtn = document.getElementById('live');
@@ -679,7 +728,7 @@ let lastFrame = 0;
 function frame(now) {
   const dt = now - lastFrame;
   lastFrame = now;
-  state.cursor += (dt / 1000) * ((24 * HOUR) / PLAY_SECONDS);
+  state.cursor += (dt / 1000) * ((state.end - state.start) / PLAY_SECONDS[state.rangeH]);
   if (state.cursor >= state.end) {
     state.cursor = state.end;
     state.live = true;
@@ -704,9 +753,453 @@ function stopPlay() {
   state.playing = false;
   cancelAnimationFrame(rafId);
   playBtn.classList.remove('is-playing');
-  playBtn.setAttribute('aria-label', 'Play the last 24 hours');
+  playBtn.setAttribute('aria-label', `Play ${RANGE_TEXT[state.rangeH]}`);
 }
 playBtn.addEventListener('click', () => (state.playing ? stopPlay() : startPlay()));
+
+// ── GIF ───────────────────────────────────────────────────────────────
+// Plays any stretch of up to 30 days as an animated GIF: the map as it is on
+// screen (view, style, report types) is copied into a canvas once, then the
+// reports are drawn over it frame by frame and the frames encoded.
+const FPS = 10;
+const MAX_GIF = 30 * DAY;
+const gifDialog = document.getElementById('gif');
+const gifForm = document.getElementById('gifForm');
+const gifEls = Object.fromEntries(
+  ['Dates', 'From', 'To', 'Note', 'Make', 'Progress', 'Bar', 'Status', 'Result', 'Img', 'Caption', 'Save'].map((k) => [k.toLowerCase(), document.getElementById(`gif${k}`)]),
+);
+let gifJob = null;
+let gifUrl = null;
+
+const toInput = (ms) => new Date(ms).toISOString().slice(0, 16);
+const fromInput = (v) => (v ? Date.parse(`${v}:00Z`) : NaN);
+const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', '-').replace(':', '')}Z`;
+
+function gifSize(long) {
+  const size = map.getSize();
+  const scale = long / Math.max(size.x, size.y);
+  return { W: Math.round(size.x * scale), H: Math.round(size.y * scale), scale };
+}
+
+function gifChoice() {
+  const f = gifForm.elements;
+  const period = f.period.value;
+  const end = period === 'custom' ? fromInput(gifEls.to.value) : state.end;
+  const start = period === 'custom' ? fromInput(gifEls.from.value) : end - Number(period) * HOUR;
+  let error = null;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) error = 'Pick a start and an end.';
+  else if (end <= start) error = 'The end has to come after the start.';
+  else if (end - start > MAX_GIF) error = 'Pick 30 days or less.';
+  else if (end - start < HOUR) error = 'Pick at least an hour.';
+  return { start, end, seconds: Number(f.seconds.value), long: Number(f.size.value), error };
+}
+
+const gifEvents = (start, end) => state.events.filter((e) => state.filters.has(e.type) && e.t >= start && e.t <= end);
+
+function renderGifNote() {
+  gifEls.dates.hidden = gifForm.elements.period.value !== 'custom';
+  const c = gifChoice();
+  gifEls.make.disabled = !!gifJob || !!c.error;
+  if (c.error) {
+    gifEls.note.innerHTML = `<span class="warn">${esc(c.error)}</span>`;
+    return;
+  }
+  const n = gifEvents(c.start, c.end).length;
+  const plan = planFrames({ start: c.start, end: c.end, seconds: c.seconds, fps: FPS, windowMs: windowMs() });
+  const { W, H } = gifSize(c.long);
+  const text = `${n.toLocaleString('en-GB')} report${n === 1 ? '' : 's'}, ${dayText(c.start)} ${fmtZ(c.start)} to ${dayText(c.end)} ${fmtZ(c.end)}. ` +
+    `Each one stays on screen for ${spanText(plan.trailMs)}. ${W} × ${H} pixels.`;
+  const from = historyFrom();
+  const warn = from > c.start ? ` Reports before ${dayText(from)} are still loading, so the start will look emptier than it should.` : '';
+  gifEls.note.innerHTML = `${esc(text)}${warn ? `<span class="warn">${esc(warn)}</span>` : ''}`;
+}
+
+function openGifDialog() {
+  stopPlay();
+  const f = gifForm.elements;
+  const match = [...f.period].find((r) => r.value === String(state.rangeH) && !r.disabled);
+  if (match) match.checked = true;
+  if (!gifEls.from.value) {
+    gifEls.from.value = toInput(state.end - 7 * DAY);
+    gifEls.to.value = toInput(state.end);
+  }
+  gifEls.from.max = gifEls.to.max = toInput(state.end);
+  if (!gifJob) gifEls.progress.hidden = true;
+  renderGifNote();
+  gifDialog.showModal();
+}
+
+gifForm.addEventListener('input', renderGifNote);
+gifForm.addEventListener('change', renderGifNote);
+// Nothing here is sent anywhere: Enter in a date box shouldn't do anything.
+gifForm.addEventListener('submit', (ev) => ev.preventDefault());
+document.getElementById('gifClose').addEventListener('click', () => gifDialog.close());
+gifDialog.addEventListener('close', () => {
+  if (gifJob) gifJob.cancelled = true;
+});
+gifEls.make.addEventListener('click', makeGif);
+
+async function makeGif() {
+  const c = gifChoice();
+  if (c.error || gifJob) return;
+  const job = { cancelled: false };
+  gifJob = job;
+  gifEls.make.disabled = true;
+  gifEls.result.hidden = true;
+  gifEls.progress.hidden = false;
+  gifEls.bar.value = 0;
+  gifEls.status.textContent = 'Getting the map ready…';
+  try {
+    const out = await renderGif(c, job, (done, total) => {
+      gifEls.bar.value = done / total;
+      gifEls.status.textContent = `Drawing frame ${done} of ${total}`;
+    });
+    if (!out) return;
+    if (gifUrl) URL.revokeObjectURL(gifUrl);
+    gifUrl = URL.createObjectURL(out.blob);
+    gifEls.img.src = gifUrl;
+    gifEls.img.alt = `Animated map of reports from ${dayText(c.start)} to ${dayText(c.end)}`;
+    gifEls.save.href = gifUrl;
+    gifEls.save.download = `iran-reports-${stamp(c.start)}-to-${stamp(c.end)}.gif`;
+    const kb = out.blob.size / 1024;
+    const weight = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+    gifEls.caption.textContent = `${out.W} × ${out.H} pixels, ${c.seconds} seconds, ${weight}.${out.note ? ` ${out.note}` : ''}`;
+    gifEls.progress.hidden = true;
+    gifEls.result.hidden = false;
+  } catch (err) {
+    gifEls.status.textContent = `Couldn't make the GIF (${err?.message || err}).`;
+  } finally {
+    if (gifJob === job) gifJob = null;
+    renderGifNote();
+  }
+}
+
+async function renderGif({ start, end, seconds, long }, job, progress) {
+  await document.fonts?.ready;
+  const { W, H, scale } = gifSize(long);
+  const backdrop = await paintBase(W, H);
+  const plan = planFrames({ start, end, seconds, fps: FPS, windowMs: windowMs() });
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const frame = {
+    backdrop: backdrop.canvas, W, H, scale, start, end,
+    z: map.getZoom(),
+    origin: map.getPixelBounds().min,
+    events: gifEvents(start, end),
+    trail: plan.trailMs,
+    credit: backdrop.credit,
+  };
+  const pixelsAt = (t) => {
+    paintFrame(ctx, { ...frame, t });
+    return ctx.getImageData(0, 0, W, H).data;
+  };
+  // Colours: from the bare map and a few frames spread across the period.
+  const n = plan.times.length;
+  const samples = [backdrop.pixels];
+  for (let i = 0; i < 6; i++) samples.push(pixelsAt(plan.times[Math.round((i * (n - 1)) / 5)]));
+  const palette = buildPalette(samples);
+  const toIndex = makeMapper(palette);
+  const gif = createGif({ width: W, height: H, palette });
+  const indices = new Uint8Array(W * H);
+  for (let i = 0; i < n; i++) {
+    if (job.cancelled) return null;
+    gif.addFrame(toIndex(pixelsAt(plan.times[i]), indices), plan.delays[i]);
+    progress(i + 1, n);
+    await new Promise((r) => setTimeout(r)); // let the progress bar move
+  }
+  return { blob: new Blob([gif.finish()], { type: 'image/gif' }), W, H, note: backdrop.note };
+}
+
+// The map without any reports, at GIF size. Copies the tiles on screen; if
+// they can't be copied (or the plain map is showing), draws the coastline.
+async function paintBase(W, H) {
+  const size = map.getSize();
+  const blank = () => {
+    const c = document.createElement('canvas');
+    c.width = size.x;
+    c.height = size.y;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = INK;
+    ctx.fillRect(0, 0, size.x, size.y);
+    return { c, ctx };
+  };
+  let full = null;
+  let note = null;
+  let credit = base === 'satellite' ? 'Imagery: Esri, Maxar, Earthstar Geographics' : 'Map: Esri, HERE, Garmin, OpenStreetMap contributors';
+  if (base !== 'plain') {
+    await tilesReady();
+    const { c, ctx } = blank();
+    drawTiles(ctx);
+    try {
+      ctx.getImageData(0, 0, 1, 1);
+      full = c;
+    } catch {
+      note = "The map tiles couldn't be copied, so the GIF uses the plain map.";
+    }
+  }
+  if (!full) {
+    const { c, ctx } = blank();
+    paintOutline(ctx);
+    full = c;
+    credit = 'Map: Natural Earth';
+  }
+  const out = document.createElement('canvas');
+  out.width = W;
+  out.height = H;
+  const octx = out.getContext('2d', { willReadFrequently: true });
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(full, 0, 0, W, H);
+  return { canvas: out, pixels: octx.getImageData(0, 0, W, H).data, note, credit };
+}
+
+function tilesReady() {
+  const busy = BASES[base].filter((l) => l.isLoading?.());
+  if (!busy.length) return Promise.resolve();
+  const loaded = Promise.all(busy.map((l) => new Promise((r) => l.once('load', r))));
+  return Promise.race([loaded, new Promise((r) => setTimeout(r, 8000))]);
+}
+
+function drawTiles(ctx) {
+  const box = map.getContainer().getBoundingClientRect();
+  for (const layer of BASES[base]) {
+    const root = layer.getContainer?.();
+    if (!root) continue;
+    // Older zoom levels first, as on screen.
+    const levels = [...root.querySelectorAll('.leaflet-tile-container')].sort((a, b) => (Number(a.style.zIndex) || 0) - (Number(b.style.zIndex) || 0));
+    for (const level of levels) {
+      for (const img of level.querySelectorAll('img.leaflet-tile-loaded')) {
+        const r = img.getBoundingClientRect();
+        if (r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom) continue;
+        ctx.drawImage(img, r.left - box.left, r.top - box.top, r.width, r.height);
+      }
+    }
+  }
+}
+
+function paintOutline(ctx) {
+  if (!outlineGeo) return;
+  ctx.fillStyle = OUTLINE.fillColor;
+  ctx.strokeStyle = OUTLINE.color;
+  ctx.lineWidth = 1;
+  ctx.lineJoin = 'round';
+  for (const f of outlineGeo.features) {
+    const g = f.geometry;
+    const polys = g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [];
+    ctx.beginPath();
+    for (const poly of polys) {
+      for (const ring of poly) {
+        ring.forEach(([lon, lat], i) => {
+          const p = map.latLngToContainerPoint([lat, lon]);
+          if (i) ctx.lineTo(p.x, p.y);
+          else ctx.moveTo(p.x, p.y);
+        });
+        ctx.closePath();
+      }
+    }
+    ctx.fill('evenodd');
+    ctx.stroke();
+  }
+}
+
+// One frame: the map, then the arrows, symbols and labels of reports on
+// screen at time t, faded by age as on the live map, then the clock and a
+// strip of the whole period.
+function paintFrame(ctx, f) {
+  const { t, trail, z, origin, scale } = f;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(f.backdrop, 0, 0);
+  const vis = f.events.filter((e) => e.t <= t && e.t > t - trail);
+  const fade = (e) => 1 - 0.55 * Math.min(1, (t - e.t) / trail);
+  const at = (p) => p.subtract(origin); // map pixels -> screen pixels
+  const project = (loc) => map.project([loc.lat, loc.lon], z);
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+  const angleOf = new Map();
+  for (const line of linesOf(vis)) fanAngles(line.length).forEach((a, i) => angleOf.set(line[i].id, a));
+  const glyphs = vis.map((e) => {
+    const p = project(placeOf(e));
+    return { x0: p.x - 10, x1: p.x + 10, y0: p.y - 10, y1: p.y + 10 };
+  });
+  const labels = { names: new Map(), boxes: [], glyphs };
+  const arrows = vis
+    .filter((e) => e.origin && e.target)
+    .reverse() // newest pick label spots first
+    .map((e) => {
+      const shape = arrowShape(e, angleOf.get(e.id) || 0);
+      return { e, shape, spot: labelSpot(e, shape, labels, z) };
+    })
+    .reverse(); // newest drawn last, on top
+  for (const a of arrows) strokeArrow(ctx, a.shape, fade(a.e), at);
+  const isLaunch = (e) => (TYPES[e.type].group === 'launch' ? 1 : 0);
+  for (const e of vis.slice().sort((a, b) => isLaunch(a) - isLaunch(b) || a.t - b.t)) {
+    const p = at(project(placeOf(e)));
+    drawGlyph(ctx, e.type, p.x, p.y, fade(e));
+  }
+  for (const a of arrows) if (a.spot) drawLabel(ctx, a.e.target.name, a.spot, at, Math.max(fade(a.e), 0.75));
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  paintHud(ctx, f);
+}
+
+function strokeArrow(ctx, s, opacity, at) {
+  const trace = (pts) => {
+    ctx.beginPath();
+    pts.map(at).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  };
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  ctx.globalAlpha = opacity * 0.85;
+  ctx.strokeStyle = HALO;
+  ctx.lineWidth = 5;
+  trace(s.shaft);
+  ctx.stroke();
+  ctx.globalAlpha = opacity;
+  ctx.strokeStyle = s.color;
+  ctx.lineWidth = 2.2;
+  ctx.setLineDash(s.dash || []);
+  trace(s.shaft);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  trace(s.head);
+  ctx.closePath();
+  ctx.fillStyle = s.color;
+  ctx.fill();
+  ctx.globalAlpha = opacity * 0.85;
+  ctx.strokeStyle = HALO;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+const PATHS = {};
+function drawGlyph(ctx, type, x, y, alpha) {
+  const t = TYPES[type] || TYPES.other;
+  const c = COLORS[t.group];
+  const path = (PATHS[t.shape] ||= new Path2D(SHAPES[t.shape]));
+  ctx.save();
+  ctx.translate(x - 9, y - 9);
+  ctx.globalAlpha = alpha;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = HALO;
+  ctx.lineWidth = t.fill ? 3.5 : 5;
+  ctx.stroke(path);
+  if (t.fill) {
+    ctx.fillStyle = c;
+    ctx.fill(path);
+  } else {
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2.3;
+    ctx.stroke(path);
+  }
+  if (t.shape === 'ring') {
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.arc(9, 9, 2, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function haloText(ctx, text, x, y, colour, width = 3.5) {
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = HALO;
+  ctx.lineWidth = width;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = colour;
+  ctx.fillText(text, x, y);
+}
+
+function drawLabel(ctx, text, spot, at, alpha) {
+  const p = at(L.point(spot.x0, spot.y0));
+  const w = spot.x1 - spot.x0;
+  ctx.globalAlpha = alpha;
+  ctx.font = `600 12.5px ${UI_FONT}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = spot.align;
+  const x = spot.align === 'left' ? p.x : spot.align === 'right' ? p.x + w : p.x + w / 2;
+  haloText(ctx, text, x, p.y + 8, '#e3ebef');
+  ctx.globalAlpha = 1;
+}
+
+function card(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+  ctx.fillStyle = 'rgba(14, 27, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = '#27404f';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+function paintHud(ctx, { W, H, t, start, end, events, credit }) {
+  const u = Math.min(1.3, Math.max(0.8, Math.min(W, H * 1.4) / 720));
+  const m = Math.round(10 * u);
+  const pad = Math.round(10 * u);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  // Title and time, top left.
+  const title = 'Iran reports map';
+  const when = `${dayText(t)}, ${fmtZ(t)}`;
+  const local = `${fmtTehran(t)} Tehran`;
+  const f1 = `600 ${Math.round(13 * u)}px ${UI_FONT}`;
+  const f2 = `700 ${Math.round(21 * u)}px ${UI_FONT}`;
+  ctx.font = f1;
+  const w1 = ctx.measureText(title).width;
+  const w3 = ctx.measureText(local).width;
+  ctx.font = f2;
+  const w2 = ctx.measureText(when).width;
+  const gap = 8 * u;
+  const bw = Math.max(w1, w2 + gap + w3) + 2 * pad;
+  const bh = Math.round(52 * u);
+  card(ctx, m, m, bw, bh, 8 * u);
+  ctx.font = f1;
+  ctx.fillStyle = '#8fa5b1';
+  ctx.fillText(title, m + pad, m + pad + 11 * u);
+  ctx.font = f2;
+  ctx.fillStyle = '#e3ebef';
+  ctx.fillText(when, m + pad, m + bh - pad);
+  ctx.font = f1;
+  ctx.fillStyle = '#8fa5b1';
+  ctx.fillText(local, m + pad + w2 + gap, m + bh - pad);
+
+  // The whole period along the bottom: a tick per report, lit once it has
+  // happened, and a line for now.
+  const sh = Math.round(30 * u);
+  const y0 = H - sh;
+  ctx.fillStyle = 'rgba(14, 27, 38, 0.92)';
+  ctx.fillRect(0, y0, W, sh);
+  ctx.fillStyle = '#27404f';
+  ctx.fillRect(0, y0, W, 1);
+  const x = (ms) => m + ((ms - start) / (end - start)) * (W - 2 * m);
+  const baseY = H - Math.round(5 * u);
+  for (const e of events) {
+    const g = TYPES[e.type]?.group || 'other';
+    const th = Math.round(TICK_HEIGHT[g] * 0.45 * u);
+    ctx.globalAlpha = e.t <= t ? 1 : 0.28;
+    ctx.fillStyle = COLORS[g];
+    ctx.fillRect(Math.round(x(e.t)), baseY - th, Math.max(1, Math.round(1.5 * u)), th);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#e3ebef';
+  ctx.fillRect(Math.round(x(t) - u), y0 + Math.round(3 * u), Math.max(2, Math.round(2 * u)), sh - Math.round(6 * u));
+  ctx.font = `500 ${Math.round(11 * u)}px ${UI_FONT}`;
+  ctx.fillStyle = '#8fa5b1';
+  ctx.fillText(dayText(start), m, y0 + Math.round(12 * u));
+  ctx.textAlign = 'right';
+  ctx.fillText(dayText(end), W - m, y0 + Math.round(12 * u));
+
+  // Where it all comes from, bottom right above the strip.
+  ctx.font = `500 ${Math.round(10.5 * u)}px ${UI_FONT}`;
+  haloText(ctx, 'Unverified reports from shin_persian on Telegram', W - m, y0 - Math.round(19 * u), '#b5c6cf', 3);
+  haloText(ctx, credit, W - m, y0 - Math.round(6 * u), '#b5c6cf', 3);
+  ctx.textAlign = 'left';
+}
 
 // ── Panel (small screens) ─────────────────────────────────────────────
 const panel = document.getElementById('panel');
@@ -720,12 +1213,21 @@ document.getElementById('panelClose').addEventListener('click', () => setPanel(f
 
 // ── Status, banner, render loop ───────────────────────────────────────
 const statusEl = document.getElementById('status');
+// How far back the server has read so far (it fills in older posts after
+// starting up).
+function historyFrom() {
+  const h = state.data?.history;
+  return h && !h.complete ? Date.parse(h.from) : -Infinity;
+}
+
 function renderStatus() {
   if (!state.data) return;
-  const n = state.events.length;
+  const n = state.events.filter((e) => e.t >= state.start).length;
   const updated = state.data.lastRefresh ? `Updated ${ago(Date.parse(state.data.lastRefresh))}.` : 'Waiting for the first update.';
+  const from = historyFrom();
+  const loading = from > state.start ? ` Older reports are still loading (back to ${dayText(from)} so far).` : '';
   const tiles = tilesFailed && base === 'plain' ? " Map tiles didn't load, so this is the plain map." : '';
-  statusEl.innerHTML = `<strong>${n}</strong> mapped report${n === 1 ? '' : 's'} in the last ${state.data.windowHours} hours. ${esc(updated)}${esc(tiles)}`;
+  statusEl.innerHTML = `<strong>${n.toLocaleString('en-GB')}</strong> mapped report${n === 1 ? '' : 's'} in ${RANGE_TEXT[state.rangeH]}. ${esc(updated)}${esc(loading)}${esc(tiles)}`;
 }
 function setBanner(text) {
   const b = document.getElementById('banner');
@@ -753,9 +1255,8 @@ function render() {
 
 function updateRange() {
   const now = Math.floor(Date.now() / MIN) * MIN;
-  const hours = state.data?.windowHours || 24;
   state.end = now;
-  state.start = now - hours * HOUR;
+  state.start = now - state.rangeH * HOUR;
   if (state.live) state.cursor = state.end;
   state.cursor = Math.min(Math.max(state.cursor, state.start), state.end);
 }
@@ -770,6 +1271,10 @@ async function load() {
     state.unmapped = data.unmapped || [];
     const link = document.getElementById('sourceLink');
     if (safeUrl(data.channelUrl)) link.href = data.channelUrl;
+    // Only offer ranges the server keeps.
+    const keep = data.windowHours || 24;
+    for (const o of rangeSel.options) o.disabled = Number(o.value) > keep;
+    for (const r of gifForm.elements.period) if (r.value !== 'custom') r.disabled = Number(r.value) > keep;
     if (!state.playing) updateRange();
     setBanner(
       data.error

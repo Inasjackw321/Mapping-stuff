@@ -2,7 +2,8 @@
 
 A live map of launch, explosion and air-activity reports posted to the
 [shin_persian](https://telegram.dog/shin_persian) Telegram channel, with a
-24-hour timeline.
+timeline going back up to 30 days. Any stretch of it can be saved as an
+animated GIF.
 
 - A report like "missile launch from Jask toward the sea" becomes an arrow from
   Jask to a point well out at sea (about 50 to 65 km offshore). Launches toward
@@ -22,9 +23,15 @@ A live map of launch, explosion and air-activity reports posted to the
 - Three map styles: **Map** (dark, with place names), **Satellite**, and
   **Plain**, a built-in coastline map that needs no internet for tiles. If map
   tiles can't load, it switches to Plain by itself.
-- The strip along the bottom shows every report in the last 24 hours. Drag it
-  to look back, pick how much time to show (1 to 24 hours), or press play to
-  watch the day unfold. **Live** follows the newest reports.
+- The strip along the bottom shows every report in the last 24 hours, 3 days,
+  7 days or 30 days (pick from the menu next to it). Drag it to look back,
+  pick how much time the map shows at once (1 to 24 hours), or press play to
+  watch it unfold. **Live** follows the newest reports.
+- **Make GIF** turns any period of up to 30 days into an animated GIF of the
+  map as you're looking at it: same view, map style and report types. Pick the
+  last 24 hours, 3, 7 or 30 days, or your own dates; 5 to 30 seconds long;
+  small, medium or large. It has a clock and a strip showing where in the
+  period each frame is, and it's made in your browser in a few seconds.
 
 ## Run it
 
@@ -34,9 +41,13 @@ You need [Node.js](https://nodejs.org) 18 or newer. There's nothing to install.
 npm start
 ```
 
-Then open http://127.0.0.1:3000. The first load reads back through the channel
-until it has 24 hours of posts (a few seconds), then checks for new posts every
-minute.
+Then open http://127.0.0.1:3000. The first load reads the last 24 hours of
+posts (a few seconds), then reads further back in the background until it has
+30 days (about a minute), and checks for new posts every minute. Until the
+older posts are in, the timeline shows that part as still loading.
+
+Posts are saved in `.cache/`, so starting it again later only has to catch up
+on what's new.
 
 If your machine reaches the internet through a proxy, start it like this so
 Node uses it (needs a recent Node version):
@@ -54,7 +65,7 @@ All optional, set as environment variables:
 | `PORT` | `3000` | Port to serve on |
 | `HOST` | `127.0.0.1` | Use `0.0.0.0` to open it to other devices on your network |
 | `CHANNEL` | `shin_persian` | Telegram channel to read |
-| `HOURS` | `24` | How many hours of reports to keep |
+| `HOURS` | `720` | How many hours of reports to keep (720 is 30 days) |
 | `REFRESH_SECONDS` | `60` | How often to check for new posts (at least 30) |
 | `MIRRORS` | `https://telegram.dog,https://t.me` | Telegram web-preview hosts to try, in order |
 
@@ -68,11 +79,14 @@ All optional, set as environment variables:
   otherwise the post time.
 - `src/places.js` and `src/gazetteer.js` match place names (about 230 towns,
   bases and islands plus the seas around Iran) to coordinates.
-- `src/store.js` keeps the last 24 hours in memory, merges the same report
-  posted twice, and keeps showing the last good data if Telegram can't be
-  reached.
+- `src/store.js` keeps the last 30 days, reading the newest posts first and
+  older ones in the background, saves them to `.cache/`, merges the same
+  report posted twice, and keeps showing the last good data if Telegram can't
+  be reached.
 - `public/routes.js` works out which launches share the same line and how far
   to fan each one out.
+- `public/timeline.js` places the timeline's ticks and labels and times the
+  frames of a GIF; `public/gif.js` encodes GIFs (no libraries needed).
 - `server.js` serves the page from `public/` and the reports at `/api/events`.
 
 Run the tests with:

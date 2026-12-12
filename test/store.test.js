@@ -49,9 +49,87 @@ test('later refreshes stop at posts they already have', async () => {
 
 test('the page crawl is capped', async () => {
   const ch = fakeChannel(200);
-  const store = createStore({ fetchPage: ch.fetchPage, hours: 24 * 30, now: () => NOW, maxPages: 4, pageDelayMs: 0 });
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 24 * 30, firstHours: 24 * 30, now: () => NOW, maxPages: 4, pageDelayMs: 0 });
   await store.refresh();
   assert.equal(ch.calls.length, 4);
+});
+
+// ── Keeping a month ──────────────────────────────────────────────────
+
+const memoryCache = (posts = []) => {
+  const cache = { saved: posts, saves: 0, load: () => cache.saved, save: (list) => { cache.saved = list; cache.saves++; } };
+  return cache;
+};
+
+test('with a month to keep, the first refresh still reads only the last day', async () => {
+  const ch = fakeChannel(400);
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 24 * 30, now: () => NOW, pageDelayMs: 0 });
+  await store.refresh();
+  assert.equal(ch.calls.length, 3);
+  assert.equal(store.snapshot().history.complete, false);
+});
+
+test('backfill pages back from the oldest post until the whole period is covered', async () => {
+  const ch = fakeChannel(25); // 48 hours of posts
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 36, now: () => NOW, pageDelayMs: 0 });
+  await store.refresh();
+  ch.calls.length = 0;
+  const done = await store.backfill();
+  assert.equal(done, true);
+  assert.equal(ch.calls[0], 1011); // the oldest post the first refresh got
+  const snap = store.snapshot();
+  assert.equal(snap.history.complete, true);
+  assert.ok(Date.parse(snap.history.from) <= NOW - 36 * HOUR);
+  assert.ok(snap.events.length >= 18, `got ${snap.events.length}`);
+  assert.ok(snap.events.every((e) => Date.parse(e.time) >= NOW - 36 * HOUR));
+});
+
+test('backfill reads a few pages at a time and says when there is more', async () => {
+  const ch = fakeChannel(400);
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 24 * 30, now: () => NOW, pageDelayMs: 0 });
+  await store.refresh();
+  ch.calls.length = 0;
+  assert.equal(await store.backfill({ pages: 2 }), false);
+  assert.equal(ch.calls.length, 2);
+  const from = Date.parse(store.snapshot().history.from);
+  assert.equal(from, NOW - 48 * HOUR); // 15 posts from the refresh, 10 more, one every 2 hours
+});
+
+test('backfill stops at the start of the channel', async () => {
+  const ch = fakeChannel(25);
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 24 * 30, now: () => NOW, pageDelayMs: 0 });
+  await store.refresh();
+  while (!(await store.backfill({ pages: 1 })));
+  const snap = store.snapshot();
+  assert.equal(snap.history.complete, true);
+  assert.equal(Date.parse(snap.history.from), NOW - 48 * HOUR);
+});
+
+test('posts are saved, and a restart picks them up without reading the history again', async () => {
+  const ch = fakeChannel(25);
+  const cache = memoryCache();
+  const first = createStore({ fetchPage: ch.fetchPage, hours: 36, now: () => NOW, pageDelayMs: 0, cache });
+  await first.refresh();
+  await first.backfill();
+  assert.ok(cache.saves >= 1);
+  assert.ok(cache.saved.length >= 18);
+
+  ch.calls.length = 0;
+  const again = createStore({ fetchPage: ch.fetchPage, hours: 36, now: () => NOW, pageDelayMs: 0, cache });
+  assert.equal(again.snapshot().events.length, first.snapshot().events.length);
+  await again.refresh();
+  assert.deepEqual(ch.calls, [null]); // the newest page already overlaps what was saved
+  assert.equal(await again.backfill(), true);
+  assert.equal(ch.calls.length, 1);
+});
+
+test('saved posts older than the period are dropped', async () => {
+  const old = { id: 1, postedAt: new Date(NOW - 50 * 24 * HOUR).toISOString(), text: 'Missile launch from Jask toward the sea', url: 'u' };
+  const cache = memoryCache([old]);
+  const ch = fakeChannel(5);
+  const store = createStore({ fetchPage: ch.fetchPage, hours: 24, now: () => NOW, pageDelayMs: 0, cache });
+  await store.refresh();
+  assert.ok(!cache.saved.some((p) => p.id === 1));
 });
 
 test('a failed refresh keeps the last good data and reports the error', async () => {
@@ -85,4 +163,24 @@ test('posts that place nothing on the map are listed separately', async () => {
   assert.equal(snap.events.length, 1);
   assert.equal(snap.unmapped.length, 1);
   assert.equal(snap.unmapped[0].postId, 1);
+});
+
+test('a quiet spell around the start of the period does not keep backfill going forever', async () => {
+  // Posts every 2 hours for the last 20 hours, then nothing for days before that.
+  const posts = [];
+  for (let i = 0; i <= 10; i++) posts.push({ id: 500 - i, postedAt: new Date(NOW - i * 2 * HOUR).toISOString(), text: 'Missile launch from Jask toward the sea', url: 'u' });
+  for (let i = 0; i < 10; i++) posts.push({ id: 400 - i, postedAt: new Date(NOW - (100 + i) * HOUR).toISOString(), text: 'Explosion heard in Bushehr', url: 'u' });
+  const calls = [];
+  const fetchPage = async (before) => {
+    calls.push(before);
+    const page = (before == null ? posts : posts.filter((p) => p.id < before)).slice(0, 5);
+    return { messages: page, before: page.length ? page.at(-1).id : null };
+  };
+  const store = createStore({ fetchPage, hours: 24, now: () => NOW, pageDelayMs: 0 });
+  await store.refresh();
+  assert.equal(await store.backfill({ pages: 3 }), true);
+  calls.length = 0;
+  assert.equal(await store.backfill(), true);
+  assert.equal(calls.length, 0);
+  assert.equal(store.snapshot().history.complete, true);
 });

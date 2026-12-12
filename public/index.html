@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Iran Reports Map</title>
-  <meta name="description" content="Launch, explosion and air-activity reports from the shin_persian Telegram channel on a map, with a 24-hour timeline.">
+  <meta name="description" content="Launch, explosion and air-activity reports from the shin_persian Telegram channel on a map, with a timeline of up to 30 days and GIF export.">
   <meta name="theme-color" content="#0e1b26">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -60,6 +60,12 @@
         <input type="range" id="scrub" class="tl-scrub" min="0" max="1440" step="1" value="1440" aria-label="Time">
         <div class="tl-tip" id="tip" hidden></div>
       </div>
+      <select id="range" class="tl-range" aria-label="How far back the timeline goes">
+        <option value="24">24 hours</option>
+        <option value="72">3 days</option>
+        <option value="168">7 days</option>
+        <option value="720">30 days</option>
+      </select>
       <div class="tl-options">
         <div class="tl-window" role="radiogroup" aria-label="How much time to show">
           <button type="button" role="radio" data-hours="1">1h</button>
@@ -72,6 +78,64 @@
       </div>
     </section>
   </div>
+
+  <dialog class="gif" id="gif" aria-labelledby="gifTitle">
+    <form class="gif-form" id="gifForm">
+      <div class="gif-head">
+        <h2 id="gifTitle">Make a GIF</h2>
+        <button type="button" class="gif-close" id="gifClose">Close</button>
+      </div>
+      <p class="gif-lede">Plays the reports over the map as you see it now, with the same view, map style and report types.</p>
+
+      <fieldset class="gif-field">
+        <legend>Period</legend>
+        <div class="seg">
+          <label><input type="radio" name="period" value="24" checked><span>24 hours</span></label>
+          <label><input type="radio" name="period" value="72"><span>3 days</span></label>
+          <label><input type="radio" name="period" value="168"><span>7 days</span></label>
+          <label><input type="radio" name="period" value="720"><span>30 days</span></label>
+          <label><input type="radio" name="period" value="custom"><span>Pick dates</span></label>
+        </div>
+        <div class="gif-dates" id="gifDates" hidden>
+          <label>From (UTC) <input type="datetime-local" id="gifFrom" step="60"></label>
+          <label>To (UTC) <input type="datetime-local" id="gifTo" step="60"></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="gif-field">
+        <legend>Length</legend>
+        <div class="seg">
+          <label><input type="radio" name="seconds" value="5"><span>5 s</span></label>
+          <label><input type="radio" name="seconds" value="10" checked><span>10 s</span></label>
+          <label><input type="radio" name="seconds" value="20"><span>20 s</span></label>
+          <label><input type="radio" name="seconds" value="30"><span>30 s</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="gif-field">
+        <legend>Size</legend>
+        <div class="seg">
+          <label><input type="radio" name="size" value="480"><span>Small</span></label>
+          <label><input type="radio" name="size" value="720" checked><span>Medium</span></label>
+          <label><input type="radio" name="size" value="960"><span>Large</span></label>
+        </div>
+      </fieldset>
+
+      <p class="gif-note" id="gifNote" aria-live="polite"></p>
+      <button type="button" class="gif-make" id="gifMake">Make GIF</button>
+
+      <div class="gif-progress" id="gifProgress" hidden>
+        <progress id="gifBar" max="1" value="0"></progress>
+        <span id="gifStatus" aria-live="polite"></span>
+      </div>
+
+      <figure class="gif-result" id="gifResult" hidden>
+        <img id="gifImg" alt="">
+        <figcaption id="gifCaption"></figcaption>
+        <a class="gif-save" id="gifSave" download="iran-reports.gif">Download GIF</a>
+      </figure>
+    </form>
+  </dialog>
 
   <script src="vendor/leaflet/leaflet.js"></script>
   <script type="module" src="app.js"></script>
