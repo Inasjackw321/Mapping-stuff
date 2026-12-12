@@ -2,6 +2,7 @@
 import { linesOf, fanAngles } from './routes.js';
 import { stripTicks, planFrames, spanText, dayText } from './timeline.js';
 import { buildPalette, makeMapper, createGif } from './gif.js';
+import { parseCoords, formatCoords } from './pins.js';
 // Iran reports map: draws /api/events on a Leaflet map with a timeline of up
 // to 30 days, and can play any stretch of it as a GIF.
 
@@ -22,6 +23,7 @@ const COLORS = {
 };
 const HALO = css.getPropertyValue('--halo').trim() || '#071017';
 const INK = css.getPropertyValue('--ink').trim() || '#0e1b26';
+const PIN = css.getPropertyValue('--pin').trim() || '#ffd166';
 const UI_FONT = '"Barlow Semi Condensed", "Arial Narrow", sans-serif';
 
 // Colour says what kind of thing happened; shape says exactly what.
@@ -119,6 +121,7 @@ const map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 12, worldCop
 L.control.zoom({ position: 'topright' }).addTo(map);
 map.createPane('outline').style.zIndex = 150; // built-in coastline, under the tiles
 map.createPane('placeNames').style.zIndex = 250; // basemap labels: above tiles, below reports
+map.createPane('pins').style.zIndex = 420; // highlighted places: below every report
 map.createPane('tracks').style.zIndex = 450; // arrows
 map.createPane('arrowLabels').style.zIndex = 650; // arrow labels: above the report symbols
 map.getPane('placeNames').style.pointerEvents = 'none';
@@ -945,6 +948,7 @@ async function paintBase(W, H) {
     full = c;
     credit = 'Map: Natural Earth';
   }
+  paintPins(full.getContext('2d'));
   const out = document.createElement('canvas');
   out.width = W;
   out.height = H;
@@ -1201,6 +1205,162 @@ function paintHud(ctx, { W, H, t, start, end, events, credit }) {
   ctx.textAlign = 'left';
 }
 
+// ── Highlighted places ────────────────────────────────────────────────
+// Places the user pins by pasting coordinates. Kept in this browser, drawn in
+// yellow under the reports, and copied into GIFs.
+const PIN_KEY = 'iran-reports-map.pins';
+const PIN_LABEL_ZOOM = 10; // closer in than this, names would run into each other
+// The first places asked for; they show until removed.
+const FIRST_PINS = [`25°40'35.05"N 57°50'16.71"E`, '25.707155656856514, 57.92270108324384'];
+const PIN_RING = 'M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z';
+const PIN_TICKS = 'M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4';
+
+function loadPins() {
+  try {
+    const raw = localStorage.getItem(PIN_KEY);
+    if (raw) return JSON.parse(raw).filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lon));
+  } catch {
+    // Storage blocked or garbled: start from the first places.
+  }
+  return FIRST_PINS.map(parseCoords).map((p, i) => ({ id: `first-${i}`, ...p, name: '' }));
+}
+let pins = loadPins();
+function savePins() {
+  try {
+    localStorage.setItem(PIN_KEY, JSON.stringify(pins));
+  } catch {
+    // Can't save in this browser (private mode); pins last until the page closes.
+  }
+}
+const pinText = (p) => p.name || formatCoords(p);
+
+const pinSvg = () =>
+  `<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="${HALO}" stroke-width="4.5" stroke-linecap="round"><path d="${PIN_RING}"/><path d="${PIN_TICKS}"/></g>` +
+  `<g fill="none" stroke="${PIN}" stroke-width="2" stroke-linecap="round"><path d="${PIN_RING}"/><path d="${PIN_TICKS}"/></g>` +
+  `<circle cx="12" cy="12" r="2.2" fill="${PIN}" stroke="${HALO}" stroke-width="1.2"/></svg>`;
+
+const pinLayer = L.layerGroup().addTo(map);
+const pinListEl = document.getElementById('pinList');
+const pinMsg = document.getElementById('pinMsg');
+
+function renderPins() {
+  pinLayer.clearLayers();
+  const named = map.getZoom() >= PIN_LABEL_ZOOM;
+  for (const p of pins) {
+    const tag = named ? `<span class="pin-tag">${esc(pinText(p))}</span>` : '';
+    const m = L.marker([p.lat, p.lon], {
+      pane: 'pins',
+      keyboard: false,
+      icon: L.divIcon({ className: 'pin-mark', html: pinSvg() + tag, iconSize: [24, 24], iconAnchor: [12, 12] }),
+    });
+    m.bindTooltip(esc(p.name ? `${p.name}, ${formatCoords(p)}` : `Highlighted place, ${formatCoords(p)}`), { className: 'trk-tip', direction: 'top', offset: [0, -12] });
+    pinLayer.addLayer(m);
+  }
+  document.getElementById('pinsSummary').textContent = `Highlighted places${pins.length ? ` (${pins.length})` : ''}`;
+  pinListEl.replaceChildren(
+    ...pins.map((p) => {
+      const li = document.createElement('li');
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'pin-go';
+      go.innerHTML = pinSvg();
+      const name = document.createElement('span');
+      name.className = 'pin-name';
+      name.textContent = pinText(p);
+      go.append(name);
+      if (p.name) {
+        const where = document.createElement('span');
+        where.className = 'pin-coords';
+        where.textContent = formatCoords(p);
+        go.append(where);
+      }
+      go.addEventListener('click', () => showPin(p));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'pin-remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove ${pinText(p)}`);
+      remove.addEventListener('click', () => {
+        pins = pins.filter((x) => x !== p);
+        savePins();
+        renderPins();
+        pinMsg.classList.remove('is-error');
+        pinMsg.textContent = `Removed ${pinText(p)}.`;
+      });
+      li.append(go, remove);
+      return li;
+    }),
+  );
+}
+
+function showPin(p) {
+  if (window.innerWidth <= 760) setPanel(false);
+  map.flyTo([p.lat, p.lon], Math.max(map.getZoom(), PIN_LABEL_ZOOM), { duration: 0.6 });
+}
+
+document.getElementById('pinForm').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById('pinInput');
+  const nameInput = document.getElementById('pinName');
+  const pos = parseCoords(input.value);
+  pinMsg.classList.toggle('is-error', !pos);
+  if (!pos) {
+    pinMsg.textContent = input.value.trim()
+      ? `Couldn't read that as a position. Try 25°40'35"N 57°50'16"E or 25.7072, 57.9227.`
+      : 'Paste or type the coordinates first.';
+    return;
+  }
+  // About 10 m apart or less counts as the same place.
+  if (pins.some((p) => Math.abs(p.lat - pos.lat) < 1e-4 && Math.abs(p.lon - pos.lon) < 1e-4)) {
+    pinMsg.classList.add('is-error');
+    pinMsg.textContent = 'That place is already highlighted.';
+    return;
+  }
+  const pin = { id: `p${Date.now().toString(36)}`, ...pos, name: nameInput.value.trim().slice(0, 60) };
+  pins = [...pins, pin];
+  savePins();
+  renderPins();
+  input.value = '';
+  nameInput.value = '';
+  pinMsg.textContent = `Highlighted ${pinText(pin)}.`;
+  showPin(pin);
+});
+map.on('zoomend', renderPins);
+
+// For GIFs: the pins as on screen, in screen pixels.
+const PIN_PATHS = {};
+function paintPins(ctx) {
+  const named = map.getZoom() >= PIN_LABEL_ZOOM;
+  PIN_PATHS.ring ||= new Path2D(PIN_RING);
+  PIN_PATHS.ticks ||= new Path2D(PIN_TICKS);
+  for (const p of pins) {
+    const c = map.latLngToContainerPoint([p.lat, p.lon]);
+    ctx.save();
+    ctx.translate(c.x - 12, c.y - 12);
+    ctx.lineCap = 'round';
+    for (const [colour, width] of [[HALO, 4.5], [PIN, 2]]) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = width;
+      ctx.stroke(PIN_PATHS.ring);
+      ctx.stroke(PIN_PATHS.ticks);
+    }
+    ctx.beginPath();
+    ctx.arc(12, 12, 2.2, 0, 2 * Math.PI);
+    ctx.fillStyle = PIN;
+    ctx.fill();
+    ctx.strokeStyle = HALO;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+    if (named) {
+      ctx.font = `600 12.5px ${UI_FONT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      haloText(ctx, pinText(p), c.x + 15, c.y, PIN);
+    }
+  }
+}
+
 // ── Panel (small screens) ─────────────────────────────────────────────
 const panel = document.getElementById('panel');
 const panelToggle = document.getElementById('panelToggle');
@@ -1299,5 +1459,6 @@ setInterval(() => {
   if (!state.playing) updateRange();
   render();
 }, 30000);
+renderPins();
 render();
 load();

@@ -20,6 +20,11 @@ animated GIF.
 - Explosions, smoke, air defence, jets, drones and ship activity show as
   symbols. Colour gives the kind of thing (launch, impact, air, other) and the
   shape gives the exact type.
+- **Highlighted places**: paste coordinates into the box under the report
+  list (either `25°40'35.05"N 57°50'16.71"E` or `25.7072, 57.9227`), give it
+  a name if you like, and the place is marked with a yellow ring, under the
+  reports and in GIFs too. Click one in the list to fly there. They're kept in
+  your browser.
 - Three map styles: **Map** (dark, with place names), **Satellite**, and
   **Plain**, a built-in coastline map that needs no internet for tiles. If map
   tiles can't load, it switches to Plain by itself.
@@ -87,6 +92,7 @@ All optional, set as environment variables:
   to fan each one out.
 - `public/timeline.js` places the timeline's ticks and labels and times the
   frames of a GIF; `public/gif.js` encodes GIFs (no libraries needed).
+- `public/pins.js` reads pasted coordinates for highlighted places.
 - `server.js` serves the page from `public/` and the reports at `/api/events`.
 
 Run the tests with:

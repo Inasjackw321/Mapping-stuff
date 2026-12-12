@@ -15,6 +15,7 @@
   --c-other: #9aa7b0;
   --halo: #071017;
   --focus: #ffd166;
+  --pin: #ffd166;
   --font-ui: 'Barlow Semi Condensed', 'Arial Narrow', system-ui, sans-serif;
   --font-body: 'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --panel-w: 360px;
@@ -141,6 +142,78 @@ h2 { margin: 0; font: 600 16px/1.2 var(--font-ui); }
 .unmapped summary { cursor: pointer; color: var(--muted); }
 .unmapped ol { margin: 8px 0 0; padding-left: 18px; color: #c3d1d8; }
 .unmapped li { margin-bottom: 6px; }
+
+/* Highlighted places: the user's own pins, in yellow so they never read as a report. */
+.pins { margin: 0 16px; padding: 8px 0; border-top: 1px solid var(--rule); font-size: 13.5px; }
+.pins summary { cursor: pointer; color: var(--muted); }
+.pin-list { list-style: none; margin: 6px -4px 0; padding: 0; max-height: 150px; overflow-y: auto; }
+.pin-list li { display: flex; align-items: center; gap: 4px; }
+.pin-go {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 8px;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.pin-go:hover { background: var(--ink-3); }
+.pin-go svg { width: 18px; height: 18px; grid-row: span 2; align-self: center; overflow: visible; }
+.pin-name { font: 600 13.5px/1.25 var(--font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-coords { font: 500 12.5px/1.3 var(--font-ui); color: var(--muted); font-variant-numeric: tabular-nums; }
+.pin-remove {
+  flex: none;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: transparent;
+  font: 600 12.5px/1 var(--font-ui);
+  color: var(--muted);
+  cursor: pointer;
+}
+.pin-remove:hover { color: var(--text); }
+.pin-add { display: grid; gap: 6px; margin-top: 8px; }
+.pin-label { font: 600 13px/1.2 var(--font-ui); color: var(--muted); }
+.pin-row { display: flex; gap: 6px; }
+.pin-input {
+  min-width: 0;
+  flex: 1;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--ink);
+  font: 500 13.5px/1 var(--font-body);
+  color: var(--text);
+}
+.pin-btn {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #3b5a6d;
+  border-radius: 8px;
+  background: var(--ink-3);
+  font: 600 14px/1 var(--font-ui);
+  cursor: pointer;
+}
+.pin-msg { margin: 0; min-height: 1.3em; font-size: 12.5px; color: var(--muted); }
+.pin-msg.is-error { color: var(--focus); }
+.pin-mark { background: none; border: 0; }
+.pin-mark svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.pin-tag {
+  position: absolute;
+  left: 27px;
+  top: 6px;
+  white-space: nowrap;
+  font: 600 12.5px/1 var(--font-ui);
+  color: var(--pin);
+  text-shadow: 0 0 3px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo);
+  pointer-events: none;
+}
 
 .note { margin: 0; padding: 10px 16px 14px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--rule); }
 

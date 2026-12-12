@@ -39,6 +39,19 @@
         <summary id="unmappedSummary"></summary>
         <ol id="unmappedList"></ol>
       </details>
+      <details class="pins" id="pins" open>
+        <summary id="pinsSummary">Highlighted places</summary>
+        <ul class="pin-list" id="pinList"></ul>
+        <form class="pin-add" id="pinForm" autocomplete="off">
+          <label class="pin-label" for="pinInput">Highlight a place by its coordinates</label>
+          <input id="pinInput" class="pin-input" placeholder="25°40'35&quot;N 57°50'16&quot;E or 25.7072, 57.9227" spellcheck="false">
+          <div class="pin-row">
+            <input id="pinName" class="pin-input" placeholder="Name (optional)" maxlength="60" aria-label="Name (optional)">
+            <button type="submit" class="pin-btn">Add</button>
+          </div>
+          <p class="pin-msg" id="pinMsg" aria-live="polite"></p>
+        </form>
+      </details>
       <p class="note">
         Unverified reports from <a id="sourceLink" href="https://telegram.dog/shin_persian" target="_blank" rel="noopener">shin_persian on Telegram</a>.
         Places are matched by name, so positions are approximate, and arrows show the reported direction, not a tracked flight path.
